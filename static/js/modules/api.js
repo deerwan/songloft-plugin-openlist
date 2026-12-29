@@ -41,6 +41,17 @@ export function addServerConfig(config) {
     });
 }
 
+export function fetchServerConfig(name) {
+    return pluginFetch('./lists/' + encodeURIComponent(name) + '/config');
+}
+
+export function updateServerConfig(name, patch) {
+    return pluginFetch('./lists/' + encodeURIComponent(name), {
+        method: 'PUT',
+        body: JSON.stringify(patch)
+    });
+}
+
 export function deleteServerConfig(name) {
     return pluginFetch('./lists/' + encodeURIComponent(name), { method: 'DELETE' });
 }
@@ -114,6 +125,26 @@ export function deleteSchedule(id) {
 
 export function runSchedule(id) {
     return pluginFetch('./schedules/' + encodeURIComponent(id) + '/run', { method: 'POST', body: '{}' });
+}
+
+// 预加载(接下来 N 首的直链与封面预热到插件内存,并返回直链供页面预取)
+export function preloadTracks(configName, paths, count) {
+    return pluginFetch('./api/preload', {
+        method: 'POST',
+        body: JSON.stringify({ configName, paths, count })
+    });
+}
+
+export function fetchPreloadStatus() {
+    return pluginFetch('./api/preload/status');
+}
+
+// 浏览器原生 canvas 压缩后的封面回传插件缓存
+export function uploadCoverCache(configName, path, mime, base64) {
+    return pluginFetch('./api/cover-cache', {
+        method: 'POST',
+        body: JSON.stringify({ configName, path, mime, data: base64 })
+    });
 }
 
 // ---------- 主程序 Core API ----------

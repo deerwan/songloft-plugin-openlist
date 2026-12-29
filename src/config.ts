@@ -5,6 +5,10 @@ import type { OpenListConfig } from './types'
 const CONFIG_KEY = 'openlist_configs'
 const PUBLIC_HOST_KEY = 'openlist_public_host'
 const PLAY_MODE_KEY = 'openlist_play_mode'
+const PRELOAD_COUNT_KEY = 'openlist_preload_count'
+
+export const DEFAULT_PRELOAD_COUNT = 5
+export const MAX_PRELOAD_COUNT = 20
 
 /**
  * 播放方式:
@@ -70,4 +74,27 @@ export async function savePublicHost(host: string): Promise<void> {
   let normalized = host.trim().replace(/\/+$/, '')
   if (normalized && !/^https?:\/\//i.test(normalized)) normalized = `http://${normalized}`
   await songloft.storage.set(PUBLIC_HOST_KEY, normalized)
+}
+
+// ===== 预加载数量 =====
+// 播放时将接下来 N 首的封面(压缩后)与直链预热到内存,并让页面预取音频首包。
+
+export async function getPreloadCount(): Promise<number> {
+  try {
+    const val = await songloft.storage.get(PRELOAD_COUNT_KEY)
+    if (val !== null && val !== undefined && val !== '') {
+      const n = Number(val)
+      if (Number.isFinite(n) && n >= 0) return Math.min(MAX_PRELOAD_COUNT, Math.floor(n))
+    }
+  } catch (err) {
+    songloft.log.error(`[OpenList] Failed to load preload count: ${String(err)}`)
+  }
+  return DEFAULT_PRELOAD_COUNT
+}
+
+export async function savePreloadCount(count: number | string): Promise<number> {
+  const n = Number(count)
+  const normalized = Number.isFinite(n) ? Math.max(0, Math.min(MAX_PRELOAD_COUNT, Math.floor(n))) : DEFAULT_PRELOAD_COUNT
+  await songloft.storage.set(PRELOAD_COUNT_KEY, normalized)
+  return normalized
 }

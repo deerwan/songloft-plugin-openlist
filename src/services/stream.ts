@@ -9,7 +9,7 @@
 //    /d/<path>?sign=<sign>:每次请求重新解析新直链并 302,不受快照过期影响
 // 无论哪种方式都保留 sign 签名参数,避免开启 sign_all 的服务器拒绝访问。
 
-import type { OpenListConfig } from '../types'
+import type { OpenListConfig, OpenListFileInfo } from '../types'
 import { getPublicHost } from '../config'
 import { getFile, resolveSignedUrl } from './openlist-client'
 
@@ -37,6 +37,7 @@ export async function readAudioHead(config: OpenListConfig, path: string, bytes 
 export interface StreamRequest {
   url: string
   headers?: Record<string, string>
+  info?: OpenListFileInfo
 }
 
 function encodePathSegments(path: string): string {
@@ -85,7 +86,7 @@ export async function buildStreamRequest(
       if (info.sign && !/[?&]sign=/.test(url)) {
         url += (url.includes('?') ? '&' : '?') + `sign=${encodeURIComponent(info.sign)}`
       }
-      return { url }
+      return { url, info }
     }
     // 第三方 CDN 直链是快照,可能已过期 → 落入下方 /d 路由实时解析
   }
@@ -95,7 +96,7 @@ export async function buildStreamRequest(
   if (info.sign) {
     url += `?sign=${encodeURIComponent(info.sign)}`
   }
-  return { url }
+  return { url, info }
 }
 
 // ===== 对外流 token(供音箱直连的 /stream/:token 与 topone 直推) =====

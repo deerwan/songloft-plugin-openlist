@@ -15,6 +15,8 @@ import { stripExtension } from '../types'
 import { getConfig } from '../config'
 import { readAudioHead } from './stream'
 import { extractEmbeddedTags } from './embedded-tags'
+import { inspectEmbeddedCover } from './embedded-cover'
+import { ensurePlaylistTarget, playlistMarker, setPlaylistMembers } from './playlist-target'
 import {
   FolderScanner,
   SCAN_MAX_DIRS,
@@ -178,6 +180,11 @@ export function buildLyricUrl(configName: string, path: string): string {
   return `/api/v1/jsplugin/openlist/api/lyric?configName=${encodeURIComponent(configName)}&path=${encodeURIComponent(path)}`
 }
 
+/** 插件封面代理地址:优先 thumb,回退精准 Range 提取的音频内嵌封面(兼容超大图) */
+export function buildCoverUrl(configName: string, path: string): string {
+  return `/api/v1/jsplugin/openlist/api/cover?configName=${encodeURIComponent(configName)}&path=${encodeURIComponent(path)}`
+}
+
 export function buildSongInput(configName: string, file: ScannedAudioFile) {
   const base = stripExtension(file.name)
   const parent = file.path.substring(0, file.path.lastIndexOf('/'))
@@ -216,11 +223,13 @@ export async function buildSongInputAsync(configName: string, file: ScannedAudio
   try {
     const config = await getConfig(configName)
     if (!config) return input
-    const head = await readAudioHead(config, file.path)
+    const head = await readAudioHead(config, file.path, 256 * 1024)
     const tags = extractEmbeddedTags(head)
     if (tags.title) input.title = tags.title
     if (tags.artist) input.artist = tags.artist
     if (tags.album) input.album = tags.album
+    // 内嵌封面统一指向插件封面代理:按需精准 Range 提取,宿主探测不再因头部上限漏掉大图
+    if (inspectEmbeddedCover(head)) input.coverUrl = buildCoverUrl(configName, file.path)
   } catch { /* 标签不可读时用文件名回退,不中断入库 */ }
   return input
 }
@@ -383,6 +392,32 @@ async function advanceImport(job: JobRecord): Promise<void> {
   if (job.importIndex >= job.files.length) afterImport(job)
 }
 
+/** 直接入库后自动建歌单时,用所选文件夹(或首个文件的父目录)作为稳定关联路径 */
+function autoPlaylistRoot(job: JobRecord): string {
+  if (job.items.length === 1) {
+    const it = job.items[0]
+    if (it.type === 'directory') return it.path
+    const slash = it.path.lastIndexOf('/')
+    return slash > 0 ? it.path.substring(0, slash) : '/'
+  }
+  const paths = job.files.map(f => f.path)
+  if (!paths.length) return job.items[0]?.path || '/'
+  let prefix = paths[0]
+  for (let i = 1; i < paths.length && prefix.length > 1; i++) {
+    const p = paths[i]
+    let k = 0
+    while (k < prefix.length && k < p.length && prefix[k] === p[k]) k++
+    const slash = prefix.lastIndexOf('/', k)
+    prefix = slash > 0 ? prefix.substring(0, slash) : '/'
+  }
+  return prefix || '/'
+}
+
+function autoPlaylistName(job: JobRecord, root: string): string {
+  const seg = root.split('/').filter(Boolean).pop()
+  return seg || job.configName || 'OpenList'
+}
+
 function afterImport(job: JobRecord): void {
   job.current = ''
   if (job.type === 'playlist') {
@@ -395,11 +430,39 @@ function afterImport(job: JobRecord): void {
     job.downloadIndex = 0
     job.phase = 'download'
   } else {
-    finishDone(job)
+    // 直接入库也自动创建/更新对应文件夹歌单,与定期拉取歌单共用 marker
+    const root = autoPlaylistRoot(job)
+    job.playlistId = 0
+    job.playlistReady = false
+    job.playlistName = job.playlistName || autoPlaylistName(job, root)
+    job.playlistIndex = 0
+    job.phase = 'playlist'
   }
 }
 
 async function advancePlaylist(job: JobRecord): Promise<void> {
+  // 直接入库:按 marker 幂等创建/更新歌单,原子替换成员,无需手动点进歌单页
+  if (job.type === 'import') {
+    const root = autoPlaylistRoot(job)
+    if (!job.playlistName) job.playlistName = autoPlaylistName(job, root)
+    if (!job.playlistReady) {
+      job.playlistId = await ensurePlaylistTarget(job.playlistName, playlistMarker(job.configName, root))
+      job.playlistReady = true
+      job.current = `歌单「${job.playlistName}」`
+      return
+    }
+    const ids = job.created.map(c => c.id)
+    const diff = await setPlaylistMembers(job.playlistId, ids)
+    job.playlistAdded = diff.added
+    job.playlistSkipped = Math.max(0, ids.length - diff.added)
+    finishDone(
+      job,
+      `已自动${diff.same ? '更新' : '创建/更新'}歌单「${job.playlistName}」：${ids.length} 首`
+      + (diff.removed ? `，移除 ${diff.removed}` : ''),
+    )
+    return
+  }
+
   if (!job.playlistReady) {
     if (!job.playlistName) throw new Error('缺少歌单名称')
     const pl = await songloft.playlists.create({

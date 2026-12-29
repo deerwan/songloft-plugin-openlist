@@ -7,15 +7,12 @@
 import type { OpenListConfig } from '../types'
 import { FolderScanner } from './folder-scan'
 import { buildSongInputAsync, mapLimit } from './jobs'
+import { ensurePlaylistTarget, hasReplaceSongs, playlistMarker, PLAYLIST_MARKER_PREFIX, setPlaylistMembers } from './playlist-target'
+
+export { playlistMarker, PLAYLIST_MARKER_PREFIX }
 
 const BATCH_SIZE = 100
 const MAX_SCAN_STEPS = 5000
-
-export const PLAYLIST_MARKER_PREFIX = 'openlist-playlist:'
-
-export function playlistMarker(configName: string, path: string): string {
-  return `${PLAYLIST_MARKER_PREFIX}${configName}:${path}`
-}
 
 export interface PlaylistSyncInput {
   configName: string
@@ -34,32 +31,8 @@ export interface PlaylistSyncResult {
   error: string
 }
 
-function errMsg(e: unknown): string {
-  return String((e as Error)?.message || e)
-}
-
 function yieldTick(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0))
-}
-
-function hasReplaceSongs(): boolean {
-  return typeof (songloft.playlists as unknown as { replaceSongs?: unknown }).replaceSongs === 'function'
-}
-
-async function ensurePlaylist(name: string, marker: string): Promise<number> {
-  const all = await songloft.playlists.list()
-  let pl = all.find(p => p.description === marker && p.type === 'normal')
-  const wanted = name.trim() || 'OpenList 歌单'
-  if (!pl) {
-    let finalName = wanted
-    for (let i = 2; all.some(p => p.name === finalName); i++) finalName = `${wanted} (${i})`
-    pl = await songloft.playlists.create({ name: finalName, type: 'normal', description: marker })
-  } else if (pl.name !== wanted && !all.some(p => p.id !== pl!.id && p.name === wanted)) {
-    try {
-      await songloft.playlists.update(pl.id, { name: wanted })
-    } catch { /* 改名失败不影响同步 */ }
-  }
-  return pl.id
 }
 
 /**
@@ -107,28 +80,12 @@ export async function syncFolderPlaylist(input: PlaylistSyncInput): Promise<Play
   }
 
   const marker = playlistMarker(input.configName, input.path)
-  const playlistId = await ensurePlaylist(input.name || dirName, marker)
-  const before = await songloft.playlists.getSongs(playlistId)
-  const beforeIds = new Set(before.map(x => x.id))
-  const afterIds = new Set(unique)
-  const same = before.length === unique.length && before.every((x, i) => x.id === unique[i])
-
-  if (!same) {
-    if (hasReplaceSongs()) {
-      await (songloft.playlists as unknown as { replaceSongs: (id: number, ids: number[]) => Promise<void> }).replaceSongs(playlistId, unique)
-    } else {
-      const missing = unique.filter(id => !beforeIds.has(id))
-      if (missing.length) await songloft.playlists.addSongs(playlistId, missing)
-      const removed = before.filter(x => !afterIds.has(x.id)).map(x => x.id)
-      if (removed.length) await songloft.playlists.removeSongs(playlistId, removed)
-    }
-  }
-
-  const added = unique.filter(id => !beforeIds.has(id)).length
-  const removed = before.filter(x => !afterIds.has(x.id)).length
-  const parts = [`已同步歌单「${input.name || dirName}」：${unique.length} 首`]
-  if (added) parts.push(`新增 ${added}`)
-  if (removed) parts.push(`移除 ${removed}`)
+  const playlistId = await ensurePlaylistTarget(input.name || dirName, marker)
+  const diff = await setPlaylistMembers(playlistId, unique)
+  const name = input.name || dirName
+  const parts = [`已同步歌单「${name}」：${unique.length} 首`]
+  if (diff.added) parts.push(`新增 ${diff.added}`)
+  if (diff.removed) parts.push(`移除 ${diff.removed}`)
   if (skipped) parts.push(`跳过 ${skipped} 个附件/空文件`)
   if (failed) parts.push(`失败 ${failed}`)
   if (!hasReplaceSongs()) parts.push('(当前宿主版本较低,已用增量更新)')

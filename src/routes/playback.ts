@@ -10,6 +10,7 @@ import { createMusicUrlHandler, jsonResponse, parseQuery } from '@songloft/plugi
 import type { HTTPRequest, Router } from '@songloft/plugin-sdk'
 import { getConfig, getPlayMode } from '../config'
 import { buildPublicStreamUrl, buildStreamRequest, decodeStreamToken } from '../services/stream'
+import { getCachedStreamRequest } from '../services/preload'
 
 export function mountPlaybackRoutes(router: Router): void {
   router.post('/api/music/url', createMusicUrlHandler({
@@ -31,7 +32,7 @@ export function mountPlaybackRoutes(router: Router): void {
           if (streamUrl) return { url: streamUrl }
         }
 
-        const request = await buildStreamRequest(config, path)
+        const request = await getCachedStreamRequest(config, path)
         return request.headers ? { url: request.url, headers: request.headers } : request.url
       } catch (err) {
         // SDK 会吞掉 resolveUrl 的异常并统一返回 404,这里先记日志便于排查
@@ -53,7 +54,7 @@ export function mountPlaybackRoutes(router: Router): void {
     const config = await getConfig(configName)
     if (!config) return jsonResponse({ error: 'Config not found' }, 404)
     try {
-      const request = await buildStreamRequest(config, path)
+      const request = await getCachedStreamRequest(config, path)
       return jsonResponse({ url: request.url, headers: request.headers || {} })
     } catch (err) {
       songloft.log.warn(`[OpenList] play-url resolve failed: ${String((err as Error)?.message || err)}`)
@@ -80,6 +81,7 @@ export function mountPlaybackRoutes(router: Router): void {
     const config = await getConfig(configName)
     if (!config) return jsonResponse({ error: 'config not found' }, 404)
     try {
+      // /stream/:token 必须每次实时解析新签名直链,不命中预加载缓存
       const request = await buildStreamRequest(config, path)
       return {
         statusCode: 302,

@@ -2,13 +2,16 @@
 // 由 builder 以本文件为入口,将 modules/ 下的模块一并打包为 app.bundle.js
 
 import {
-    addServerConfig, deleteServerConfig, testServerConnection,
+    addServerConfig, updateServerConfig, deleteServerConfig, testServerConnection,
     fetchPlaylists, saveSettings,
 } from './modules/api.js';
 import { AppState, toggleItemSelection, getSelectedItems, getSelectionCounts, parentPath, getRememberedBrowse, clearRememberedBrowse } from './modules/state.js';
 import { showSnackbar, escapeHtml } from './modules/ui.js';
 import { startJob, resumeJob, bindJobEvents } from './modules/job-view.js';
-import { loadServerConfigs, readServerForm, clearServerForm, loadSettings } from './modules/config-view.js';
+import {
+    loadServerConfigs, readServerForm, clearServerForm, loadSettings,
+    openServerEditDialog, closeServerEditDialog, readServerEditForm,
+} from './modules/config-view.js';
 import { loadSchedules, bindScheduleEvents, resetScheduleForm } from './modules/schedule-view.js';
 import {
     loadDirectory, renderBrowserList, updateBrowserChrome, updateSelectionBar, setSelectMode,
@@ -92,6 +95,28 @@ async function handleDeleteServer(serverName) {
     }
 }
 
+async function handleConfirmEditServer() {
+    const name = document.getElementById('editServerName').value.trim();
+    const form = readServerEditForm();
+    if (!name) return showSnackbar('缺少配置名称', 'warning');
+    if (!form.url) return showSnackbar('请填写服务器地址', 'warning');
+    if (!/^https?:\/\//i.test(form.url)) return showSnackbar('地址须以 http:// 或 https:// 开头', 'warning');
+    const btn = document.getElementById('confirmEditServerBtn');
+    btn.disabled = true;
+    try {
+        const patch = { url: form.url, username: form.username };
+        if (form.password) patch.password = form.password;
+        await updateServerConfig(name, patch);
+        closeServerEditDialog();
+        await loadServerConfigs();
+        showSnackbar(form.password ? '服务器配置与密码已更新' : '服务器配置已更新', 'success');
+    } catch (e) {
+        showSnackbar('修改失败:' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 // ---------- 全局设置动作 ----------
 function handleAutoFillPublicHost() {
     // autoFill:浏览器当前访问地址大概率就是音箱可达的宿主地址,
@@ -117,6 +142,24 @@ async function handleSavePlayMode() {
     try {
         await saveSettings({ playMode });
         showSnackbar(playMode === 'stream' ? '已切换为经插件对外流播放' : '已切换为直连 OpenList 直链播放', 'success');
+    } catch (e) {
+        showSnackbar('保存失败:' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function handleSavePreloadCount() {
+    const input = document.getElementById('preloadCountInput');
+    const n = Number(input.value);
+    if (!Number.isInteger(n) || n < 0 || n > 20) {
+        return showSnackbar('预加载数量须为 0~20 的整数', 'warning');
+    }
+    const btn = document.getElementById('savePreloadBtn');
+    btn.disabled = true;
+    try {
+        await saveSettings({ preloadCount: n });
+        showSnackbar(n ? `已设置预加载 ${n} 首` : '已关闭预加载', 'success');
     } catch (e) {
         showSnackbar('保存失败:' + e.message, 'error');
     } finally {
@@ -292,15 +335,20 @@ function bindEvents() {
     document.getElementById('savePublicHostBtn').addEventListener('click', handleSavePublicHost);
     document.getElementById('autoFillPublicHostBtn').addEventListener('click', handleAutoFillPublicHost);
     document.getElementById('savePlayModeBtn').addEventListener('click', handleSavePlayMode);
+    document.getElementById('savePreloadBtn').addEventListener('click', handleSavePreloadCount);
+    document.getElementById('cancelEditServerBtn').addEventListener('click', closeServerEditDialog);
+    document.getElementById('confirmEditServerBtn').addEventListener('click', handleConfirmEditServer);
     // 定时任务页
     bindScheduleEvents();
 
-    // 服务器列表:删除按钮(事件委托)
+    // 服务器列表:编辑与删除按钮(事件委托)
     document.getElementById('serverList').addEventListener('click', e => {
-        const btn = e.target.closest('[data-action="delete-server"]');
-        if (!btn) return;
-        const row = btn.closest('[data-server]');
-        if (row) handleDeleteServer(row.dataset.server);
+        const row = e.target.closest('[data-server]');
+        if (!row) return;
+        const editBtn = e.target.closest('[data-action="edit-server"]');
+        if (editBtn) return openServerEditDialog(row.dataset.server);
+        const deleteBtn = e.target.closest('[data-action="delete-server"]');
+        if (deleteBtn) handleDeleteServer(row.dataset.server);
     });
 
     // 服务器管理页:浏览服务器下拉选择,选定后直接切到浏览页

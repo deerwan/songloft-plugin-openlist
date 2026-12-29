@@ -133,6 +133,29 @@
                     </div>
                 </div>
             </div>
+
+            <!-- 内存预加载:播放时预热接下来 N 首的封面与直链 -->
+            <div class="card">
+                <div class="card-header">
+                    <span class="material-symbols-outlined">bolt</span>
+                    内存预加载（切歌加速）
+                </div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label class="form-label" for="preloadCountInput">预加载歌曲数（0 = 关闭，默认 5，最大 20）</label>
+                        <input type="number" class="text-field" id="preloadCountInput" min="0" max="20" value="5" aria-label="预加载歌曲数">
+                    </div>
+                    <div class="form-label" style="margin-top:8px;margin-bottom:12px;color:var(--md-on-surface-variant);font-size:12px">
+                        播放或切歌时，把接下来 N 首的封面（压缩后）与 OpenList 播放直链预热到插件内存，同时让页面预取音频首包，减少切歌等待。数量越大内存占用越高。
+                    </div>
+                    <div class="toolbar" style="padding:0;justify-content:flex-end;gap:12px;display:flex;">
+                        <button class="btn-filled" id="savePreloadBtn">
+                            <span class="material-symbols-outlined">save</span>
+                            保存预加载设置
+                        </button>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -240,6 +263,35 @@
                 <div class="card-body" id="scheduleList">
                     <div class="empty-state"><span class="material-symbols-outlined">schedule</span>暂无定时任务，可在上方新建</div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit Server Dialog -->
+    <div id="serverEditDialog" class="dialog-overlay" role="dialog" aria-modal="true">
+        <div class="dialog" style="max-width: 360px;">
+            <div class="dialog-title">修改服务器配置</div>
+            <div class="dialog-content">
+                <div class="form-group">
+                    <label class="form-label">配置名称（不可修改，已入库歌曲引用此名称）</label>
+                    <input type="text" class="text-field" id="editServerName" disabled>
+                </div>
+                <div class="form-group" style="margin-top:12px">
+                    <label class="form-label" for="editServerUrl">服务器地址</label>
+                    <input type="text" class="text-field" id="editServerUrl">
+                </div>
+                <div class="form-group" style="margin-top:12px">
+                    <label class="form-label" for="editServerUsername">用户名</label>
+                    <input type="text" class="text-field" id="editServerUsername">
+                </div>
+                <div class="form-group" style="margin-top:12px">
+                    <label class="form-label" for="editServerPassword">新密码（留空表示不修改）</label>
+                    <input type="password" class="text-field" id="editServerPassword" placeholder="输入新密码以更新">
+                </div>
+            </div>
+            <div class="dialog-actions">
+                <button class="btn-text" id="cancelEditServerBtn">取消</button>
+                <button class="btn-filled" id="confirmEditServerBtn">保存修改</button>
             </div>
         </div>
     </div>

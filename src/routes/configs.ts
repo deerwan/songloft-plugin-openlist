@@ -3,7 +3,10 @@
 
 import { jsonResponse } from '@songloft/plugin-sdk'
 import type { Router, HTTPRequest } from '@songloft/plugin-sdk'
-import { getConfigs, saveConfigs, getConfig, getPublicHost, savePublicHost, getPlayMode, savePlayMode } from '../config'
+import {
+  getConfigs, saveConfigs, getConfig, getPublicHost, savePublicHost,
+  getPlayMode, savePlayMode, getPreloadCount, savePreloadCount,
+} from '../config'
 import { testConnection, clearToken } from '../services/openlist-client'
 import type { OpenListConfig } from '../types'
 
@@ -52,6 +55,30 @@ export function mountConfigsRoutes(router: Router): void {
     return jsonResponse({ success: true })
   })
 
+  // 局部更新已有服务器(主要用于修改密码/用户名/地址,不改动已入库歌曲引用的配置名称)
+  // password 留空或不传表示保持原密码不变;传 "" 清空密码需显式传 clearPassword: true
+  router.put('/lists/:id', async (req, params) => {
+    const name = String(params?.id || '')
+    const configs = await getConfigs()
+    const idx = configs.findIndex(c => c.name === name)
+    if (idx < 0) return jsonResponse({ error: 'Config not found' }, 404)
+    const data = parseBody(req)
+    const current = configs[idx]
+    const next: OpenListConfig = {
+      name: current.name,
+      url: data.url !== undefined ? String(data.url).trim().replace(/\/+$/, '') : current.url,
+      username: data.username !== undefined ? String(data.username).trim() : (current.username || ''),
+      password: data.password !== undefined && data.password !== ''
+        ? String(data.password)
+        : (data.clearPassword ? '' : (current.password || '')),
+    }
+    if (!next.url) return jsonResponse({ error: 'url is required' }, 400)
+    configs[idx] = next
+    await saveConfigs(configs)
+    clearToken(name) // 凭证变更,清掉旧 token
+    return jsonResponse({ success: true, name: next.name, url: next.url, username: next.username })
+  })
+
   // 删除配置
   router.delete('/lists/:id', async (_req, params) => {
     const configs = await getConfigs()
@@ -87,18 +114,25 @@ export function mountConfigsRoutes(router: Router): void {
     return jsonResponse({ name: config.name, url: config.url, username: config.username || '' })
   })
 
-  // 读取全局设置(对外地址 / 播放方式)
+  // 读取全局设置(对外地址 / 播放方式 / 预加载数量)
   router.get('/settings', async () => {
     const publicHost = await getPublicHost()
     const playMode = await getPlayMode()
-    return jsonResponse({ publicHost, playMode })
+    const preloadCount = await getPreloadCount()
+    return jsonResponse({ publicHost, playMode, preloadCount })
   })
 
-  // 保存全局设置(对外地址 / 播放方式)
+  // 保存全局设置(对外地址 / 播放方式 / 预加载数量)
   router.post('/settings', async (req) => {
     const data = parseBody(req)
     if (data.playMode !== undefined && data.playMode !== 'direct' && data.playMode !== 'stream') {
       return jsonResponse({ error: 'playMode 仅支持 direct 或 stream' }, 400)
+    }
+    if (data.preloadCount !== undefined) {
+      const n = Number(data.preloadCount)
+      if (!Number.isInteger(n) || n < 0 || n > 20) {
+        return jsonResponse({ error: 'preloadCount 须为 0~20 的整数' }, 400)
+      }
     }
     if (data.publicHost !== undefined) {
       const publicHost = String(data.publicHost || '')
@@ -110,10 +144,14 @@ export function mountConfigsRoutes(router: Router): void {
     if (data.playMode !== undefined) {
       await savePlayMode(String(data.playMode))
     }
+    if (data.preloadCount !== undefined) {
+      await savePreloadCount(Number(data.preloadCount))
+    }
     return jsonResponse({
       success: true,
       publicHost: await getPublicHost(),
       playMode: await getPlayMode(),
+      preloadCount: await getPreloadCount(),
     })
   })
 }

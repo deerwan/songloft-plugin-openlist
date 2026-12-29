@@ -1,61 +1,72 @@
 // 路由模块:封面与歌词代理
 // 端点:GET /api/cover?configName=&path=  GET /api/lyric?configName=&path=
 //
-// 封面:优先 fs/get 返回的 thumb;thumb 为相对地址时按服务器根地址补全。
-// 歌词:从 fs/get 的 related 字段(同级同前缀名文件)找同名 .lrc,读取内容返回。
+// 封面:统一走 cover-store(thumb 优先 → 内嵌封面精准 Range → PNG 压缩 → LRU 缓存),
+//      二进制通过 req.createStream() 输出;歌词:同名 .lrc 优先,回退音频内嵌歌词。
 
 import { jsonResponse, parseQuery } from '@songloft/plugin-sdk'
 import type { Router } from '@songloft/plugin-sdk'
 import { getConfig } from '../config'
 import { getFile, listFiles } from '../services/openlist-client'
-import { buildStreamRequest } from '../services/stream'
 import { extractEmbeddedLyric } from '../services/embedded-lyrics'
+import {
+  getCoverImage, coverCacheGet, coverCacheKey, coverCachePut, readBytesViaServer,
+} from '../services/cover-store'
 import { stripExtension, joinPath } from '../types'
-import type { OpenListConfig } from '../types'
 
 const LYRIC_RANGE_BYTES = 256 * 1024
-const MAX_REDIRECTS = 5
 
-function resolveAbsoluteUrl(config: OpenListConfig, url: string): string {
-  if (/^https?:\/\//i.test(url)) return url
-  if (url.startsWith('/')) return config.url.replace(/\/+$/, '') + url
-  return ''
+/** 宿主 __dispatchHTTP 用 JSON.stringify 序列化响应,二进制必须走 base64 字符串 */
+function base64Encode(bytes: Uint8Array): string {
+  let binary = ''
+  const CHUNK = 0x8000
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + CHUNK)))
+  }
+  return btoa(binary)
 }
 
-/** 手动跟随重定向(X-Fetch-No-Redirect 模式下宿主不会自动跳转) */
-async function fetchFollowRedirects(url: string, headers: Record<string, string>): Promise<Response> {
-  let current = url
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const resp = await fetch(current, {
-      headers: { ...headers, 'X-Fetch-No-Redirect': '1', 'X-Fetch-Timeout-Ms': '10000' },
-    })
-    if (resp.status >= 300 && resp.status < 400 && hop < MAX_REDIRECTS) {
-      const loc = resp.headers.get('location')
-      if (loc) {
-        current = new URL(loc, current).toString()
-        continue
+function imageResponse(mime: string, data: Uint8Array, extraHeaders: Record<string, string> = {}) {
+  return {
+    statusCode: 200,
+    headers: { 'Content-Type': mime, ...extraHeaders },
+    body: base64Encode(data),
+    bodyEncoding: 'base64',
+  }
+}
+
+interface StreamHandle {
+  respond(input: { status: number; headers: Record<string, string> }): Promise<void>
+  write(data: Uint8Array): Promise<void>
+  end(): Promise<void>
+  abort(): Promise<void>
+}
+
+/** 二进制图片必须走宿主流式响应,普通 HTTPResponseData.body 只接受字符串 */
+function sendImage(
+  req: unknown,
+  mime: string,
+  data: Uint8Array,
+  extraHeaders: Record<string, string> = {},
+): any {
+  const createStream = (req as { createStream?: () => StreamHandle })?.createStream
+  if (typeof createStream === 'function') {
+    const stream = createStream.call(req)
+    void (async () => {
+      try {
+        await stream.respond({ status: 200, headers: { 'Content-Type': mime, ...extraHeaders } })
+        const CHUNK = 256 * 1024
+        for (let i = 0; i < data.length; i += CHUNK) {
+          await stream.write(data.subarray(i, Math.min(data.length, i + CHUNK)))
+        }
+        await stream.end()
+      } catch {
+        try { await stream.abort() } catch { /* 客户端已断开 */ }
       }
-    }
-    return resp
+    })()
+    return stream
   }
-  throw new Error('Too many redirects')
-}
-
-async function readBytesViaServer(
-  config: OpenListConfig,
-  path: string,
-  range?: string,
-): Promise<{ status: number; contentType: string; body: Uint8Array }> {
-  const request = await buildStreamRequest(config, path)
-  const headers: Record<string, string> = { ...(request.headers || {}) }
-  if (range) headers['Range'] = range
-  const resp = await fetchFollowRedirects(request.url, headers)
-  if (!resp.ok && resp.status !== 206) {
-    return { status: resp.status, contentType: 'text/plain', body: new TextEncoder().encode(`Fetch failed: ${resp.status}`) }
-  }
-  const contentType = resp.headers.get('content-type') || 'application/octet-stream'
-  const buf = await resp.arrayBuffer()
-  return { status: 200, contentType, body: new Uint8Array(buf) }
+  return imageResponse(mime, data, extraHeaders)
 }
 
 export function mountProxyRoutes(router: Router): void {
@@ -71,24 +82,56 @@ export function mountProxyRoutes(router: Router): void {
     if (!config) return jsonResponse({ error: 'Config not found' }, 404)
 
     try {
-      const info = await getFile(config, path)
-      if (!info.thumb) {
-        return jsonResponse({ error: 'No cover available' }, 404)
+      const cached = coverCacheGet(coverCacheKey(configName, path))
+      const image = cached || await getCoverImage(config, path)
+      if (!image) return jsonResponse({ error: 'No cover available' }, 404)
+      const headers: Record<string, string> = {
+        'Cache-Control': image.needsCompress ? 'no-store' : 'public, max-age=604800',
+        'X-Cover-Cache': cached ? 'hit' : 'miss',
+        'X-Cover-Compressed': image.compressed ? '1' : '0',
+        'X-Cover-Needs-Compress': image.needsCompress ? '1' : '0',
+        'X-Cover-Source': image.source,
       }
-      const thumbUrl = resolveAbsoluteUrl(config, info.thumb)
-      if (!thumbUrl) {
-        return jsonResponse({ error: 'Unsupported thumb url' }, 502)
-      }
-      const resp = await fetchFollowRedirects(thumbUrl, {})
-      if (!resp.ok) {
-        return jsonResponse({ error: `Cover fetch failed: ${resp.status}` }, 502)
-      }
-      const contentType = resp.headers.get('content-type') || 'image/jpeg'
-      const buf = await resp.arrayBuffer()
-      return { statusCode: 200, headers: { 'Content-Type': contentType }, body: new Uint8Array(buf) }
+      // 大 PNG 不写浏览器缓存,便于前端压缩后回传替换
+      return sendImage(req, image.mime, image.data, headers)
     } catch (e) {
       return jsonResponse({ error: String((e as Error)?.message || e) }, 502)
     }
+  })
+
+  // 前端浏览器 canvas 压缩后的封面回传,写入插件内存缓存供宿主/其他客户端复用
+  router.post('/api/cover-cache', async (req) => {
+    let data: Record<string, any>
+    try {
+      data = typeof req.body === 'string'
+        ? JSON.parse(req.body)
+        : JSON.parse(new TextDecoder('utf-8').decode(req.body as Uint8Array))
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON' }, 400)
+    }
+    const configName = String(data.configName || '')
+    const path = String(data.path || '')
+    const mime = String(data.mime || 'image/jpeg')
+    const b64 = String(data.data || '')
+    if (!configName || !path || !b64) return jsonResponse({ error: 'Missing fields' }, 400)
+    if (!/^image\/(jpeg|png|webp)$/i.test(mime)) return jsonResponse({ error: 'Unsupported mime' }, 400)
+    let bytes: Uint8Array
+    try {
+      const bin = atob(b64)
+      bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    } catch {
+      return jsonResponse({ error: 'Invalid base64' }, 400)
+    }
+    if (!bytes.length || bytes.length > 512 * 1024) return jsonResponse({ error: 'Image too large' }, 400)
+    coverCachePut(coverCacheKey(configName, path), {
+      mime,
+      data: bytes,
+      compressed: true,
+      source: 'embedded',
+      needsCompress: false,
+    })
+    return jsonResponse({ success: true, bytes: bytes.length })
   })
 
   // 歌词代理 — 返回格式须符合主程序 LyricFetcher 期望
