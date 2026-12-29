@@ -10,9 +10,10 @@ import type { OpenListConfig } from '../types'
 export function parseBody(req: HTTPRequest): Record<string, any> {
   if (!req.body) return {}
   try {
+    // 宿主传入的是 UTF-8 字节流,必须按 UTF-8 解码(逐字节 fromCharCode 会把中文变成乱码)
     const str = typeof req.body === 'string'
       ? req.body
-      : String.fromCharCode.apply(null, Array.from(req.body as Uint8Array))
+      : new TextDecoder('utf-8').decode(req.body as Uint8Array)
     return JSON.parse(str)
   } catch {
     return {}

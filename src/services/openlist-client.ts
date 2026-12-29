@@ -134,12 +134,16 @@ interface FsListObj {
   thumb?: string
 }
 
-/** 列出目录内容(自动翻页,最多 MAX_LIST_PAGES 页防止超大目录拖垮请求) */
+/** 列出目录内容(自动翻页;默认最多 5 页防止超大目录拖垮浏览请求,扫描任务可传更大值) */
 const MAX_LIST_PAGES = 5
-export async function listFiles(config: OpenListConfig, path: string): Promise<OpenListFileItem[]> {
+export async function listFiles(
+  config: OpenListConfig,
+  path: string,
+  maxPages = MAX_LIST_PAGES,
+): Promise<OpenListFileItem[]> {
   const perPage = 1000
   const all: FsListObj[] = []
-  for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+  for (let page = 1; page <= maxPages; page++) {
     const data = await apiCall<{ content: FsListObj[] | null; total?: number }>(config, '/api/fs/list', {
       path: path || '/',
       page,
@@ -148,7 +152,13 @@ export async function listFiles(config: OpenListConfig, path: string): Promise<O
     })
     const content = data.content || []
     all.push(...content)
-    if (content.length < perPage) break
+    if (content.length === 0) break
+    // 部分实现会把 per_page 压到更小:有 total 时以 total 判断是否翻完,否则按页长度判断
+    if (typeof data.total === 'number') {
+      if (all.length >= data.total) break
+    } else if (content.length < perPage) {
+      break
+    }
   }
   const parent = (path || '/').replace(/\/+$/, '') || '/'
   return all.map(o => ({
