@@ -124,8 +124,8 @@ interface JobRecord extends JobView {
 }
 
 const ACTIVE_JOB_KEY = 'openlist_active_job'
-const IMPORT_BATCH_SIZE = 100
-const IMPORT_PROBE_CONCURRENCY = 4
+const IMPORT_BATCH_SIZE = 25
+const IMPORT_PROBE_CONCURRENCY = 6
 const PLAYLIST_BATCH_SIZE = 100
 /** 下载并发数:网盘下载单文件延迟高,并发下载可显著缩短整体耗时 */
 export const DOWNLOAD_CONCURRENCY = 4
@@ -223,7 +223,7 @@ export async function buildSongInputAsync(configName: string, file: ScannedAudio
   try {
     const config = await getConfig(configName)
     if (!config) return input
-    const head = await readAudioHead(config, file.path, 256 * 1024)
+    const head = await readAudioHead(config, file.path, 128 * 1024)
     const tags = extractEmbeddedTags(head)
     if (tags.title) input.title = tags.title
     if (tags.artist) input.artist = tags.artist

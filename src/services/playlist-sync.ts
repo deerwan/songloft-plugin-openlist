@@ -11,7 +11,7 @@ import { ensurePlaylistTarget, hasReplaceSongs, playlistMarker, PLAYLIST_MARKER_
 
 export { playlistMarker, PLAYLIST_MARKER_PREFIX }
 
-const BATCH_SIZE = 100
+const BATCH_SIZE = 25
 const MAX_SCAN_STEPS = 5000
 
 export interface PlaylistSyncInput {
@@ -63,7 +63,7 @@ export async function syncFolderPlaylist(input: PlaylistSyncInput): Promise<Play
       songs: unknown[],
       options?: { probeMetadata?: boolean },
     ) => Promise<unknown[]>
-    const inputs = await mapLimit(batch, 4, f => buildSongInputAsync(input.configName, f))
+    const inputs = await mapLimit(batch, 6, f => buildSongInputAsync(input.configName, f))
     const created = await createSongs(inputs, { probeMetadata: false })
     const list = Array.isArray(created) ? created : []
     for (let j = 0; j < batch.length; j++) {
