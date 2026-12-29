@@ -26,6 +26,14 @@ function errorResponse(e: unknown) {
   return jsonResponse({ error: String((e as Error)?.message || e) }, 500)
 }
 
+function validAction(data: Record<string, unknown>): string | null {
+  if (data.action === undefined || data.action === null || data.action === '') return null
+  const a = String(data.action)
+  if (a === 'copy') return '已暂时停用「复制到本地」，请改用在线播放或定期拉取歌单'
+  if (a !== 'import' && a !== 'playlist') return 'action 仅支持 import 或 playlist'
+  return null
+}
+
 export function mountSchedulesRoutes(router: Router): void {
   router.get('/schedules', async () => {
     try {
@@ -38,13 +46,16 @@ export function mountSchedulesRoutes(router: Router): void {
   router.post('/schedules', async (req) => {
     try {
       const data = parseBody(req)
+      const actionError = validAction(data)
+      if (actionError) return jsonResponse({ error: actionError }, 400)
       const schedule = await createSchedule({
         name: data.name,
         enabled: data.enabled,
         configName: String(data.configName || ''),
         path: String(data.path || ''),
         action: data.action,
-        targetFolder: data.targetFolder,
+        playlistName: data.playlistName,
+        maxSongs: data.maxSongs !== undefined ? Number(data.maxSongs) : undefined,
         intervalMinutes: data.intervalMinutes !== undefined ? Number(data.intervalMinutes) : undefined,
       })
       kickScheduler()
@@ -57,13 +68,16 @@ export function mountSchedulesRoutes(router: Router): void {
   router.put('/schedules/:id', async (req, params) => {
     try {
       const data = parseBody(req)
+      const actionError = validAction(data)
+      if (actionError) return jsonResponse({ error: actionError }, 400)
       const schedule = await updateSchedule(String(params?.id || ''), {
         name: data.name,
         enabled: data.enabled,
         configName: data.configName,
         path: data.path,
         action: data.action,
-        targetFolder: data.targetFolder,
+        playlistName: data.playlistName,
+        maxSongs: data.maxSongs !== undefined ? Number(data.maxSongs) : undefined,
         intervalMinutes: data.intervalMinutes !== undefined ? Number(data.intervalMinutes) : undefined,
       })
       kickScheduler()

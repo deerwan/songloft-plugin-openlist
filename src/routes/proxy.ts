@@ -7,10 +7,14 @@
 import { jsonResponse, parseQuery } from '@songloft/plugin-sdk'
 import type { Router } from '@songloft/plugin-sdk'
 import { getConfig } from '../config'
-import { getFile } from '../services/openlist-client'
+import { getFile, listFiles } from '../services/openlist-client'
 import { buildStreamRequest } from '../services/stream'
+import { extractEmbeddedLyric } from '../services/embedded-lyrics'
 import { stripExtension, joinPath } from '../types'
 import type { OpenListConfig } from '../types'
+
+const LYRIC_RANGE_BYTES = 256 * 1024
+const MAX_REDIRECTS = 5
 
 function resolveAbsoluteUrl(config: OpenListConfig, url: string): string {
   if (/^https?:\/\//i.test(url)) return url
@@ -18,15 +22,35 @@ function resolveAbsoluteUrl(config: OpenListConfig, url: string): string {
   return ''
 }
 
-async function readBytesViaServer(config: OpenListConfig, path: string): Promise<{ status: number; contentType: string; body: Uint8Array }> {
-  const request = await buildStreamRequest(config, path)
-  const resp = await fetch(request.url, {
-    headers: { ...(request.headers || {}), 'X-Fetch-No-Redirect': '1' },
-  })
-  if (resp.status >= 300 && resp.status < 400) {
-    return { status: 502, contentType: 'text/plain', body: new TextEncoder().encode('Cross-origin redirect rejected') }
+/** 手动跟随重定向(X-Fetch-No-Redirect 模式下宿主不会自动跳转) */
+async function fetchFollowRedirects(url: string, headers: Record<string, string>): Promise<Response> {
+  let current = url
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const resp = await fetch(current, {
+      headers: { ...headers, 'X-Fetch-No-Redirect': '1', 'X-Fetch-Timeout-Ms': '15000' },
+    })
+    if (resp.status >= 300 && resp.status < 400 && hop < MAX_REDIRECTS) {
+      const loc = resp.headers.get('location')
+      if (loc) {
+        current = new URL(loc, current).toString()
+        continue
+      }
+    }
+    return resp
   }
-  if (!resp.ok) {
+  throw new Error('Too many redirects')
+}
+
+async function readBytesViaServer(
+  config: OpenListConfig,
+  path: string,
+  range?: string,
+): Promise<{ status: number; contentType: string; body: Uint8Array }> {
+  const request = await buildStreamRequest(config, path)
+  const headers: Record<string, string> = { ...(request.headers || {}) }
+  if (range) headers['Range'] = range
+  const resp = await fetchFollowRedirects(request.url, headers)
+  if (!resp.ok && resp.status !== 206) {
     return { status: resp.status, contentType: 'text/plain', body: new TextEncoder().encode(`Fetch failed: ${resp.status}`) }
   }
   const contentType = resp.headers.get('content-type') || 'application/octet-stream'
@@ -55,7 +79,7 @@ export function mountProxyRoutes(router: Router): void {
       if (!thumbUrl) {
         return jsonResponse({ error: 'Unsupported thumb url' }, 502)
       }
-      const resp = await fetch(thumbUrl, { headers: { 'X-Fetch-No-Redirect': '1' } })
+      const resp = await fetchFollowRedirects(thumbUrl, {})
       if (!resp.ok) {
         return jsonResponse({ error: `Cover fetch failed: ${resp.status}` }, 502)
       }
@@ -79,18 +103,41 @@ export function mountProxyRoutes(router: Router): void {
     if (!config) return fail('Config not found')
 
     try {
-      // 找同级 .lrc:fs/get 的 related 已包含同前缀名文件,无需再 list 整个目录
-      const info = await getFile(config, path)
+      // 找同级 .lrc:优先用 fs/get 的 related;fs/get 失败或 related 为空时回退列目录
       const lastSlash = path.lastIndexOf('/')
       const parent = lastSlash <= 0 ? '/' : path.substring(0, lastSlash)
       const baseName = stripExtension(path.substring(lastSlash + 1))
-      const lyricName = (info.related || []).find(n => stripExtension(n) === baseName && n.toLowerCase().endsWith('.lrc'))
-      if (!lyricName) return fail('Lyric not found')
+      let related: string[] = []
+      try {
+        const info = await getFile(config, path)
+        related = info.related || []
+      } catch (e) {
+        if (!/object not found/i.test(String((e as Error)?.message || e))) throw e
+      }
+      let lyricName = related.find(n => stripExtension(n) === baseName && n.toLowerCase().endsWith('.lrc'))
+      if (!lyricName) {
+        try {
+          const siblings = await listFiles(config, parent, 100)
+          lyricName = siblings.find(n => !n.isDir && stripExtension(n.name) === baseName && n.name.toLowerCase().endsWith('.lrc'))?.name
+        } catch { /* 列目录失败时仍可尝试内嵌歌词 */ }
+      }
+      if (lyricName) {
+        const result = await readBytesViaServer(config, joinPath(parent, lyricName))
+        if (result.status === 200) {
+          const text = new TextDecoder('utf-8').decode(result.body).replace(/^\uFEFF/, '').trim()
+          if (text) return jsonResponse({ code: 0, data: { lyric: text, tlyric: '', rlyric: '', lxlyric: '' } })
+        }
+      }
 
-      const result = await readBytesViaServer(config, joinPath(parent, lyricName))
-      if (result.status !== 200) return fail(`Lyric fetch failed: ${result.status}`)
-      const text = new TextDecoder('utf-8').decode(result.body)
-      return jsonResponse({ code: 0, data: { lyric: text, tlyric: '', rlyric: '', lxlyric: '' } })
+      // 没有同名 .lrc 时,尝试从音频内嵌标签(USLT / FLAC VORBIS / MP4 ©lyr)读取歌词
+      const head = await readBytesViaServer(config, path, `bytes=0-${LYRIC_RANGE_BYTES - 1}`)
+      if (head.status === 200 || head.status === 206) {
+        const embedded = extractEmbeddedLyric(head.body)
+        if (embedded) {
+          return jsonResponse({ code: 0, data: { lyric: embedded, tlyric: '', rlyric: '', lxlyric: '' } })
+        }
+      }
+      return fail('Lyric not found')
     } catch (e) {
       return fail(String((e as Error)?.message || e))
     }

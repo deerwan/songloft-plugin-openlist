@@ -24,9 +24,12 @@ function intervalText(minutes) {
 }
 
 function actionText(s) {
-    return s.action === 'copy'
-        ? `入库并复制到本地「${s.targetFolder}」`
-        : '仅入库（在线直接播放，不复制文件）';
+    if (s.action === 'playlist') {
+        const name = s.playlistName || s.name || s.dirName;
+        const max = s.maxSongs ? `，最多 ${s.maxSongs} 首` : '';
+        return `定期拉取歌单「${name}」${max}`;
+    }
+    return '仅入库曲库（在线播放，不复制文件）';
 }
 
 function statusText(s) {
@@ -34,7 +37,7 @@ function statusText(s) {
     if (!s.lastStatus) return '尚未运行';
     if (s.lastStatus === 'done') {
         const parts = [];
-        parts.push(s.action === 'copy' ? `已复制 ${s.lastDone} 首` : `已入库 ${s.lastDone} 首`);
+        parts.push(s.action === 'playlist' ? `歌单 ${s.lastDone} 首` : `已入库 ${s.lastDone} 首`);
         if (s.lastSkipped) parts.push(`跳过 ${s.lastSkipped} 首`);
         if (s.lastFailed) parts.push(`失败 ${s.lastFailed} 首`);
         if (s.lastMessage) parts.push(s.lastMessage);
@@ -72,7 +75,7 @@ export function renderScheduleList() {
         return `
         <div class="list-item schedule-item" data-schedule="${escapeHtml(s.id)}">
             <div class="list-item-icon">
-                <span class="material-symbols-outlined">${s.action === 'copy' ? 'download_for_offline' : 'cloud_download'}</span>
+                <span class="material-symbols-outlined">${s.action === 'playlist' ? 'playlist_play' : 'cloud_download'}</span>
             </div>
             <div class="list-item-info">
                 <div class="list-item-title">
@@ -120,31 +123,40 @@ export function resetScheduleForm() {
     const intervalEl = document.getElementById('schedInterval');
     const unitEl = document.getElementById('schedIntervalUnit');
     const actionEl = document.getElementById('schedAction');
-    const targetEl = document.getElementById('schedTargetFolder');
+    const playlistNameEl = document.getElementById('schedPlaylistName');
+    const maxSongsEl = document.getElementById('schedMaxSongs');
     const serverEl = document.getElementById('schedServerSelect');
     if (nameEl) nameEl.value = '';
     if (pathEl) pathEl.value = '';
     if (intervalEl) intervalEl.value = '60';
     if (unitEl) unitEl.value = 'minutes';
-    if (actionEl) actionEl.value = 'import';
-    if (targetEl) targetEl.value = '';
+    if (actionEl) actionEl.value = 'playlist';
+    if (playlistNameEl) playlistNameEl.value = '';
+    if (maxSongsEl) maxSongsEl.value = '0';
     if (serverEl) serverEl.value = AppState.currentServer || '';
-    const group = document.getElementById('schedTargetFolderGroup');
-    if (group) group.style.display = 'none';
+    syncPlaylistGroup();
     const saveBtn = document.getElementById('addScheduleBtn');
     if (saveBtn) saveBtn.innerHTML = '<span class="material-symbols-outlined">save</span> 保存定时任务';
     const cancelBtn = document.getElementById('cancelScheduleEditBtn');
     if (cancelBtn) cancelBtn.style.display = 'none';
 }
 
+function syncPlaylistGroup() {
+    const select = document.getElementById('schedAction');
+    const group = document.getElementById('schedPlaylistGroup');
+    if (group) group.style.display = (select && select.value === 'playlist') ? '' : 'none';
+}
+
 function readScheduleForm() {
     const unit = document.getElementById('schedIntervalUnit').value;
     const rawInterval = Number(document.getElementById('schedInterval').value);
+    const maxRaw = Number(document.getElementById('schedMaxSongs').value);
     return {
         configName: document.getElementById('schedServerSelect').value,
         path: document.getElementById('schedPath').value.trim(),
         action: document.getElementById('schedAction').value,
-        targetFolder: document.getElementById('schedTargetFolder').value.trim(),
+        playlistName: document.getElementById('schedPlaylistName').value.trim(),
+        maxSongs: Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : 0,
         intervalMinutes: unit === 'hours' ? rawInterval * 60 : rawInterval,
         name: document.getElementById('schedName').value.trim(),
     };
@@ -157,9 +169,6 @@ async function handleSaveSchedule() {
     if (!form.path.startsWith('/')) return showSnackbar('路径须以 / 开头，例如 /音乐/周杰伦', 'warning');
     if (!Number.isFinite(form.intervalMinutes) || form.intervalMinutes < 1) {
         return showSnackbar('执行间隔须大于 0', 'warning');
-    }
-    if (form.action === 'copy' && !form.targetFolder) {
-        return showSnackbar('请填写本地目标文件夹名', 'warning');
     }
     const btn = document.getElementById('addScheduleBtn');
     btn.disabled = true;
@@ -186,14 +195,15 @@ function handleEditSchedule(id) {
     editingId = s.id;
     document.getElementById('schedServerSelect').value = s.configName;
     document.getElementById('schedPath').value = s.path;
-    document.getElementById('schedAction').value = s.action;
-    document.getElementById('schedTargetFolder').value = s.targetFolder || '';
+    document.getElementById('schedAction').value = s.action === 'import' ? 'import' : 'playlist';
+    document.getElementById('schedPlaylistName').value = s.playlistName || '';
+    document.getElementById('schedMaxSongs').value = String(s.maxSongs || 0);
     const minutes = s.intervalMinutes || 60;
     const useHours = minutes >= 60 && minutes % 60 === 0;
     document.getElementById('schedInterval').value = useHours ? minutes / 60 : minutes;
     document.getElementById('schedIntervalUnit').value = useHours ? 'hours' : 'minutes';
     document.getElementById('schedName').value = s.name || '';
-    document.getElementById('schedTargetFolderGroup').style.display = s.action === 'copy' ? '' : 'none';
+    syncPlaylistGroup();
     document.getElementById('addScheduleBtn').innerHTML = '<span class="material-symbols-outlined">save</span> 保存修改';
     document.getElementById('cancelScheduleEditBtn').style.display = '';
     const formCard = document.getElementById('scheduleFormCard');
@@ -207,7 +217,8 @@ async function handleRunSchedule(id) {
         if (s && s.lastJobId) {
             await attachJob(s.lastJobId);
         } else {
-            showSnackbar('已触发执行', 'success');
+            showSnackbar('已触发同步，稍后刷新查看结果', 'success');
+            setTimeout(() => { void loadSchedules(); }, 3000);
         }
         await loadSchedules();
     } catch (e) {
@@ -241,12 +252,7 @@ async function handleDeleteSchedule(id) {
 
 export function bindScheduleEvents() {
     const form = document.getElementById('schedAction');
-    if (form) {
-        form.addEventListener('change', e => {
-            const group = document.getElementById('schedTargetFolderGroup');
-            if (group) group.style.display = e.target.value === 'copy' ? '' : 'none';
-        });
-    }
+    if (form) form.addEventListener('change', syncPlaylistGroup);
     const saveBtn = document.getElementById('addScheduleBtn');
     if (saveBtn) saveBtn.addEventListener('click', handleSaveSchedule);
     const cancelBtn = document.getElementById('cancelScheduleEditBtn');

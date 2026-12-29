@@ -49,7 +49,8 @@ function parseItems(raw: unknown): ScanSource[] | string {
 function parseStartInput(req: HTTPRequest): StartJobInput | string {
   const data = parseBody(req)
   const type = String(data.type || '') as JobType
-  if (type !== 'import' && type !== 'playlist' && type !== 'copy') return 'type 无效'
+  if (type === 'copy') return '已暂时停用「复制到本地」，请改用在线播放或定期拉取歌单'
+  if (type !== 'import' && type !== 'playlist') return 'type 无效'
 
   const configName = String(data.configName || '').trim()
   if (!configName) return '缺少 configName'
@@ -70,12 +71,6 @@ function parseStartInput(req: HTTPRequest): StartJobInput | string {
     } else {
       return '请指定目标歌单或填写新歌单名称'
     }
-  }
-
-  if (type === 'copy') {
-    const folder = String(data.targetFolder || '').trim()
-    if (folder.length > MAX_TEXT_LEN) return `目标文件夹名不能超过 ${MAX_TEXT_LEN} 个字符`
-    input.targetFolder = folder
   }
 
   return input

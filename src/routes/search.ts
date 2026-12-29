@@ -173,7 +173,7 @@ export function mountSearchRoutes(router: Router): void {
     for (const c of allCandidates) {
       const config = await getConfig(c.configName)
       if (!config) continue
-      const lyric = `/api/v1/jsplugin/openlist/api/lyric?configName=${encodeURIComponent(c.configName)}&path=${encodeURIComponent(c.path)}`
+      const lyricRemoteUrl = `/api/v1/jsplugin/openlist/api/lyric?configName=${encodeURIComponent(c.configName)}&path=${encodeURIComponent(c.path)}`
       const directUrl = await buildPublicStreamUrl({ configName: c.configName, path: c.path })
       songloft.log.info(`[OpenList] topone hit: "${c.title}" url=${directUrl || '(empty → 回退入库)'}`)
       return {
@@ -191,8 +191,8 @@ export function mountSearchRoutes(router: Router): void {
             plugin_entry_path: 'openlist',
             source_data: { configName: c.configName, path: c.path },
             dedup_key: `openlist_${c.configName}_${c.path}`,
-            lyric,
             lyric_source: 'url',
+            lyric_remote_url: lyricRemoteUrl,
           },
         }),
       }

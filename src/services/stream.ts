@@ -11,7 +11,7 @@
 
 import type { OpenListConfig } from '../types'
 import { getPublicHost } from '../config'
-import { getFile } from './openlist-client'
+import { getFile, resolveSignedUrl } from './openlist-client'
 
 export interface StreamRequest {
   url: string
@@ -40,7 +40,17 @@ export async function buildStreamRequest(
     throw new Error('Invalid OpenList file path')
   }
 
-  const info = await getFile(config, path)
+  let info: Awaited<ReturnType<typeof getFile>>
+  try {
+    info = await getFile(config, path)
+  } catch (err) {
+    // 部分 SMB 存储对路径含空格的文件在 fs/get 上报 object not found,
+    // 回退到 fs/list 的 sign + /p/ 代理前缀,仍可实时拿到可播放直链
+    if (/object not found/i.test(String((err as Error)?.message || err))) {
+      return { url: await resolveSignedUrl(config, path) }
+    }
+    throw err
+  }
   const base = config.url.replace(/\/+$/, '')
 
   if (info.rawUrl) {

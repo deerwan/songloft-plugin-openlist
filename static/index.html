@@ -123,7 +123,7 @@
                         </select>
                     </div>
                     <div class="form-label" style="margin-top:8px;margin-bottom:12px;color:var(--md-on-surface-variant);font-size:12px">
-                        入库后的歌曲保持为远程歌曲，播放时由 Songloft 调用本插件实时解析 OpenList 直链并直接拉流，不会下载/复制到本地；只有「复制到本地」才会落盘。
+                        入库后的歌曲保持为远程歌曲，播放时由 Songloft 调用本插件实时解析 OpenList 直链并直接拉流，不会复制到本地；歌词自动读取同名 .lrc 或音频内嵌歌词。
                     </div>
                     <div class="toolbar" style="padding:0;justify-content:flex-end;gap:12px;display:flex;">
                         <button class="btn-filled" id="savePlayModeBtn">
@@ -169,7 +169,7 @@
         </div>
     </div>
 
-    <!-- 定时任务:定期自动扫描文件夹入库(可选复制到本地) -->
+    <!-- 定时任务:定期自动扫描文件夹入库或拉取为歌单(在线播放,不复制) -->
     <div class="tab-content" id="tab-schedules">
         <div class="container">
             <div class="card" id="scheduleFormCard">
@@ -191,13 +191,19 @@
                     <div class="form-group" style="margin-top:12px">
                         <label class="form-label" for="schedAction">任务类型</label>
                         <select class="text-field" id="schedAction" aria-label="任务类型">
-                            <option value="import">仅入库（在线直接播放，不复制文件）</option>
-                            <option value="copy">入库并复制到本地音乐文件夹</option>
+                            <option value="playlist">定期拉取为歌单（推荐，自动替换歌单成员）</option>
+                            <option value="import">仅入库曲库（在线播放，不复制文件）</option>
                         </select>
                     </div>
-                    <div class="form-group" id="schedTargetFolderGroup" style="margin-top:12px;display:none">
-                        <label class="form-label" for="schedTargetFolder">本地目标文件夹名（位于本地音乐目录下）</label>
-                        <input type="text" class="text-field" id="schedTargetFolder" placeholder="默认取远端文件夹名" aria-label="本地目标文件夹名">
+                    <div id="schedPlaylistGroup">
+                        <div class="form-group" style="margin-top:12px">
+                            <label class="form-label" for="schedPlaylistName">歌单名称（留空取文件夹名）</label>
+                            <input type="text" class="text-field" id="schedPlaylistName" placeholder="例如: 每日 OpenList 新歌" aria-label="歌单名称">
+                        </div>
+                        <div class="form-group" style="margin-top:12px">
+                            <label class="form-label" for="schedMaxSongs">每个歌单最多歌曲数（0 = 全部）</label>
+                            <input type="number" class="text-field" id="schedMaxSongs" min="0" value="0" aria-label="每个歌单最多歌曲数">
+                        </div>
                     </div>
                     <div class="form-group" style="margin-top:12px">
                         <label class="form-label" for="schedInterval">执行间隔</label>
@@ -214,7 +220,7 @@
                         <input type="text" class="text-field" id="schedName" placeholder="例如: 周杰伦自动入库" aria-label="任务名称">
                     </div>
                     <div class="form-label" style="margin-top:10px;margin-bottom:12px;color:var(--md-on-surface-variant);font-size:12px">
-                        任务会按间隔自动扫描该文件夹（递归子目录）并把新音频入库；已入库的歌曲按去重自动跳过。长期无人值守请在插件菜单里开启「常驻运行」，避免宿主空闲时卸载插件导致定时暂停。
+                        任务会按间隔自动扫描该文件夹（递归子目录），默认跳过 attachments 与空文件；「拉取为歌单」会原子替换歌单成员，歌曲始终远程播放不落盘。插件会自动加入宿主常驻运行。
                     </div>
                     <div class="toolbar" style="padding:0;justify-content:flex-end;gap:12px;display:flex;">
                         <button class="btn-text" id="cancelScheduleEditBtn" style="display:none">取消编辑</button>
@@ -296,38 +302,13 @@
             <button class="btn-filled" id="fabPlaylistBtn" style="background:var(--md-secondary);color:var(--md-on-secondary)">
                 <span class="material-symbols-outlined" style="font-size:18px;">playlist_add</span> 建歌单
             </button>
-            <button class="btn-outlined" id="fabCopyBtn">
-                <span class="material-symbols-outlined" style="font-size:18px;">download_for_offline</span> 复制到本地
-            </button>
         </div>
     </div>
 
     <!-- Snackbar -->
     <div id="snackbar" class="snackbar"></div>
 
-
-    <!-- Copy to Local Dialog -->
-    <div id="copyDialog" class="dialog-overlay" role="dialog" aria-modal="true">
-        <div class="dialog" style="max-width: 380px;">
-            <div class="dialog-title">复制到本地音乐文件夹</div>
-            <div class="dialog-content">
-                <div id="copySummary" class="dialog-hint"></div>
-                <div class="form-group" style="margin-top:12px">
-                    <label class="form-label" for="copyTargetFolder">本地目标文件夹名(位于本地音乐目录下)</label>
-                    <input type="text" class="text-field" id="copyTargetFolder" placeholder="例如:周杰伦" aria-label="本地目标文件夹名">
-                </div>
-                <div class="dialog-hint" style="margin-top:10px">
-                    将递归下载所选内容里的全部音频到本地音乐目录，保留子文件夹结构；下载完成后歌曲转为本地歌曲。
-                </div>
-            </div>
-            <div class="dialog-actions">
-                <button class="btn-text" id="cancelCopyBtn">取消</button>
-                <button class="btn-filled" id="confirmCopyBtn">开始复制</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Job Progress Dialog(整文件夹入库 / 建歌单 / 复制到本地) -->
+    <!-- Job Progress Dialog(整文件夹入库 / 建歌单) -->
     <div id="jobDialog" class="dialog-overlay" role="dialog" aria-modal="true">
         <div class="dialog" style="max-width: 400px;">
             <div class="dialog-title" id="jobTitle">正在处理…</div>

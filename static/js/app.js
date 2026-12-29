@@ -240,51 +240,6 @@ async function handleConfirmPlaylist() {
     }
 }
 
-/** 复制到本地时目标文件夹的默认名 */
-function defaultTargetFolder(items) {
-    const dirs = items.filter(i => i.type === 'directory');
-    if (items.length === 1 && dirs.length === 1) return dirs[0].name;
-    const segs = (AppState.currentPath || '/').split('/').filter(Boolean);
-    if (segs.length) return segs[segs.length - 1];
-    return 'OpenList_' + (AppState.currentServer || 'music');
-}
-
-function openCopyDialog() {
-    const items = getSelectedItems();
-    if (!items.length) return showSnackbar('请先选择音频文件或文件夹', 'warning');
-    const counts = getSelectionCounts();
-    document.getElementById('copySummary').textContent =
-        `已选择 ${describeSelection(counts)}，将递归扫描其中的全部音频文件。`;
-    const input = document.getElementById('copyTargetFolder');
-    input.value = defaultTargetFolder(items);
-    document.getElementById('copyDialog').classList.add('show');
-    input.focus();
-    input.select();
-}
-
-async function handleConfirmCopy() {
-    const items = getSelectedItems();
-    if (!items.length) {
-        document.getElementById('copyDialog').classList.remove('show');
-        return showSnackbar('请先选择音频文件或文件夹', 'warning');
-    }
-    const targetFolder = document.getElementById('copyTargetFolder').value.trim();
-    if (!targetFolder) return showSnackbar('请填写目标文件夹名', 'warning');
-
-    document.getElementById('copyDialog').classList.remove('show');
-    try {
-        await startJob({
-            type: 'copy',
-            configName: AppState.currentServer,
-            items: toJobItems(items),
-            targetFolder,
-        });
-        setSelectMode(false);
-    } catch (e) {
-        startJobError('复制失败:', e);
-    }
-}
-
 // ---------- 事件绑定 ----------
 function bindEvents() {
     // 迷你播放器控件
@@ -388,16 +343,6 @@ function bindEvents() {
     document.getElementById('fabSelectAllBtn').addEventListener('click', toggleSelectAll);
     document.getElementById('fabImportBtn').addEventListener('click', handleDirectImport);
     document.getElementById('fabPlaylistBtn').addEventListener('click', openPlaylistDialog);
-    document.getElementById('fabCopyBtn').addEventListener('click', openCopyDialog);
-
-    // 复制到本地对话框
-    document.getElementById('cancelCopyBtn').addEventListener('click', () => {
-        document.getElementById('copyDialog').classList.remove('show');
-    });
-    document.getElementById('confirmCopyBtn').addEventListener('click', handleConfirmCopy);
-    document.getElementById('copyTargetFolder').addEventListener('keydown', e => {
-        if (e.key === 'Enter') handleConfirmCopy();
-    });
 
     // 歌单对话框
     document.getElementById('cancelPlaylistBtn').addEventListener('click', () => {

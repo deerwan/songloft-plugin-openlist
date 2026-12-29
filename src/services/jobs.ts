@@ -153,7 +153,12 @@ function parseTrackName(baseName: string): { title: string; artist: string } {
   return { artist: '', title: baseName }
 }
 
-function buildSongInput(configName: string, file: ScannedAudioFile) {
+/** 插件歌词代理地址:优先同名 .lrc,找不到时回退音频内嵌歌词 */
+export function buildLyricUrl(configName: string, path: string): string {
+  return `/api/v1/jsplugin/openlist/api/lyric?configName=${encodeURIComponent(configName)}&path=${encodeURIComponent(path)}`
+}
+
+export function buildSongInput(configName: string, file: ScannedAudioFile) {
   const base = stripExtension(file.name)
   const meta = parseTrackName(base)
   return {
@@ -164,6 +169,8 @@ function buildSongInput(configName: string, file: ScannedAudioFile) {
     duration: 0,
     sourceData: JSON.stringify({ configName, path: file.path }),
     dedupKey: `openlist_${configName}_${file.path}`,
+    lyricSource: 'url',
+    lyricRemoteUrl: buildLyricUrl(configName, file.path),
   }
 }
 

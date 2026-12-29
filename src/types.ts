@@ -22,6 +22,8 @@ export interface OpenListFileItem {
   isDir: boolean
   /** 缩略图 URL(仅 list 返回,可能为空) */
   thumb?: string
+  /** 文件签名(仅 list 返回,开启 sign_all 时有值) */
+  sign?: string
 }
 
 /** fs/get 返回的直链信息 */
