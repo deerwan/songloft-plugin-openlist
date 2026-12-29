@@ -10,8 +10,9 @@
 // 无论哪种方式都保留 sign 签名参数,避免开启 sign_all 的服务器拒绝访问。
 
 import type { OpenListConfig, OpenListFileInfo } from '../types'
+import { isAudioFile } from '../types'
 import { getPublicHost } from '../config'
-import { getFile, resolveSignedUrl } from './openlist-client'
+import { getFile, resolveSignedUrl, listFiles, getCachedProxyPrefix } from './openlist-client'
 
 /** 拉取音频头部字节(供标签/歌词解析),带 Range 限制避免整首下载 */
 export async function readAudioHead(config: OpenListConfig, path: string, bytes = 128 * 1024): Promise<Uint8Array> {
@@ -115,8 +116,8 @@ export async function buildStreamRequest(
 // 每次 fs/get 都是一次 OpenList API 往返。列表并发渲染时一首歌可能触发
 // 直链 + 封面 + 歌词多条请求,共享这一层缓存可把每首的 API 调用压到 1 次。
 
-const URL_CACHE_MAX_ENTRIES = 120
-const URL_TTL_MS = 8 * 60 * 1000
+const URL_CACHE_MAX_ENTRIES = 600
+const URL_TTL_MS = 2 * 60 * 60 * 1000
 
 interface CachedUrl {
   request: StreamRequest
@@ -126,9 +127,51 @@ interface CachedUrl {
 const urlCache = new Map<string, CachedUrl>()
 /** 已确认 fs/get 报 object not found 的含空格路径,后续直接走 /p/ 签名回退 */
 const spacePathFallback = new Set<string>()
+const siblingWarmInFlight = new Set<string>()
 
 function urlCacheKey(configName: string, path: string): string {
   return `${configName}|${path}`
+}
+
+function putUrlCache(key: string, request: StreamRequest): void {
+  urlCache.delete(key)
+  urlCache.set(key, { request, expiresAt: Date.now() + URL_TTL_MS })
+  while (urlCache.size > URL_CACHE_MAX_ENTRIES) {
+    const oldest = urlCache.keys().next().value
+    if (oldest === undefined) break
+    urlCache.delete(oldest)
+  }
+}
+
+/**
+ * 同目录兄弟歌曲直链预热:一次 fs/list 拿到同目录全部文件 sign,
+ * 结合已记录的 /p/ 代理前缀直接构造直链,让「下一首」解析零上游请求。
+ * 后台异步执行,失败静默忽略。
+ */
+async function warmSiblingUrls(config: OpenListConfig, path: string): Promise<void> {
+  const lastSlash = path.lastIndexOf('/')
+  if (lastSlash < 0) return
+  const parent = lastSlash <= 0 ? '/' : path.substring(0, lastSlash)
+  const warmKey = `${config.name}|${parent}`
+  if (siblingWarmInFlight.has(warmKey)) return
+  siblingWarmInFlight.add(warmKey)
+  try {
+    const prefix = getCachedProxyPrefix(config)
+    if (!prefix) return
+    const items = await listFiles(config, parent, 100)
+    const base = `${prefix.origin}${prefix.relPrefix}`
+    for (const item of items) {
+      if (item.isDir || !isAudioFile(item.name)) continue
+      const p = parent === '/' ? `/${item.name}` : `${parent}/${item.name}`
+      const key = urlCacheKey(config.name, p)
+      if (urlCache.has(key)) continue
+      let url = base + encodePathSegments(p.replace(/^\/+/, ''))
+      if (item.sign) url += `?sign=${encodeURIComponent(item.sign)}`
+      putUrlCache(key, { url })
+    }
+  } catch { /* 预热失败不影响主流程 */ } finally {
+    siblingWarmInFlight.delete(warmKey)
+  }
 }
 
 /** 命中缓存时零上游请求;未命中则实时解析并缓存 OpenList 自身稳定直链 */
@@ -147,13 +190,9 @@ export async function getCachedStreamRequest(config: OpenListConfig, path: strin
   const base = config.url.replace(/\/+$/, '')
   // 第三方 CDN 快照会过期,不缓存;只缓存 OpenList 自身 /p/ 或相对直链
   if (!/^https?:\/\//i.test(request.url) || request.url.indexOf(base) === 0) {
-    urlCache.delete(key)
-    urlCache.set(key, { request, expiresAt: Date.now() + URL_TTL_MS })
-    while (urlCache.size > URL_CACHE_MAX_ENTRIES) {
-      const oldest = urlCache.keys().next().value
-      if (oldest === undefined) break
-      urlCache.delete(oldest)
-    }
+    putUrlCache(key, request)
+    // 音频直链解析后,后台预热同目录兄弟歌曲(列表/专辑顺序播放时下一首直接命中)
+    if (isAudioFile(path)) setTimeout(() => { void warmSiblingUrls(config, path) }, 0)
   }
   return request
 }

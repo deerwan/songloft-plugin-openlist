@@ -17,7 +17,8 @@ import {
     loadDirectory, renderBrowserList, updateBrowserChrome, updateSelectionBar, setSelectMode,
     setViewMode, updateViewToggleBtn, toggleSelectAll,
 } from './modules/browser-view.js';
-import { initPlayer, playFromList } from './modules/player.js';
+import { initPlayer, playFromList, startPendingCoverCompressor } from './modules/player.js';
+import { initHostPrefetch } from './modules/host-prefetch.js';
 
 // ---------- Tab 切换 ----------
 function switchTab(tabId) {
@@ -457,6 +458,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     // 接上上次未结束的后台任务(刷新页面/切走再回来)
     await resumeJob();
+    // 空闲时后台预压缩待处理的大 PNG 封面(结果持久化,主界面/其他客户端直接命中)
+    setTimeout(() => { void startPendingCoverCompressor(); }, 2500);
+    // 插件页在宿主内时,订阅宿主播放队列并预热下一首到宿主媒体缓存
+    initHostPrefetch();
 });
 
 /**

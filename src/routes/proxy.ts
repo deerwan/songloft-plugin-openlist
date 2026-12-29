@@ -11,7 +11,7 @@ import { listFiles } from '../services/openlist-client'
 import { getCachedStreamRequest } from '../services/stream'
 import { extractEmbeddedLyric } from '../services/embedded-lyrics'
 import {
-  fetchCoverRaw, coverCacheKey, coverCachePut, readBytesViaServer,
+  fetchCoverRaw, readBytesViaServer, listPendingCovers, saveCompressedCover,
 } from '../services/cover-store'
 import { stripExtension, joinPath } from '../types'
 
@@ -94,8 +94,22 @@ export function mountProxyRoutes(router: Router): void {
     if (!config) return jsonResponse({ error: 'Config not found' }, 404)
 
     try {
-      const image = await fetchCoverRaw(config, path)
+      const allowOriginal = query.original === '1'
+      const image = await fetchCoverRaw(config, path, allowOriginal)
       if (!image) return jsonResponse({ error: 'No cover available' }, 404)
+      // 未压缩的超大 PNG:普通请求快速返回待压缩标记,不下载 8MB 原图,避免与音频抢带宽
+      if (image.needsCompress && !image.base64) {
+        return {
+          statusCode: 404,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'public, max-age=30',
+            'X-Cover-Needs-Compress': '1',
+            'X-Cover-Pending': '1',
+          },
+          body: JSON.stringify({ error: 'Cover pending compression', needsCompress: true }),
+        }
+      }
       const headers: Record<string, string> = {
         'Cache-Control': image.needsCompress ? 'no-store' : 'public, max-age=604800',
         'X-Cover-Cache': image.cached ? 'hit' : 'miss',
@@ -103,11 +117,15 @@ export function mountProxyRoutes(router: Router): void {
         'X-Cover-Needs-Compress': image.needsCompress ? '1' : '0',
         'X-Cover-Source': image.source,
       }
-      // 大 PNG 不写浏览器缓存,便于前端压缩后回传替换
       return sendImageBase64(req, image.mime, image.base64, headers)
     } catch (e) {
       return jsonResponse({ error: String((e as Error)?.message || e) }, 502)
     }
+  })
+
+  // 待压缩封面清单(插件页后台用 canvas 压缩后回传)
+  router.get('/api/cover/pending', async () => {
+    return jsonResponse({ items: await listPendingCovers() })
   })
 
   // 前端浏览器 canvas 压缩后的封面回传,写入插件内存缓存供宿主/其他客户端复用
@@ -131,15 +149,8 @@ export function mountProxyRoutes(router: Router): void {
     }
     const bytes = Math.floor(b64.length * 3 / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)
     if (bytes <= 0 || bytes > 512 * 1024) return jsonResponse({ error: 'Image too large' }, 400)
-    coverCachePut(coverCacheKey(configName, path), {
-      mime,
-      base64: b64,
-      bytes,
-      compressed: true,
-      source: 'embedded',
-      needsCompress: false,
-    })
-    return jsonResponse({ success: true, bytes })
+    const saved = await saveCompressedCover(configName, path, mime, b64)
+    return jsonResponse({ success: true, bytes: saved })
   })
 
   // 歌词代理 — 返回格式须符合主程序 LyricFetcher 期望

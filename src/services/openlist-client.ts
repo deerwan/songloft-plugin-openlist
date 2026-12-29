@@ -323,6 +323,12 @@ function rememberProxyPrefix(config: OpenListConfig, path: string, rawUrl: strin
   }
 }
 
+/** 已记录过的 /p/ 代理前缀(用于同目录批量预热,避免逐首 fs/get) */
+export function getCachedProxyPrefix(config: OpenListConfig): { origin: string; relPrefix: string } | null {
+  const hit = proxyPrefixes.get(prefixKey(config))
+  return hit ? { origin: hit.origin, relPrefix: hit.relPrefix } : null
+}
+
 /** 从根目录开始找一个 fs/get 可用的无空格文件,采样出代理前缀(仅回退时执行) */
 async function warmProxyPrefix(config: OpenListConfig): Promise<ProxyPrefix | null> {
   const key = prefixKey(config)

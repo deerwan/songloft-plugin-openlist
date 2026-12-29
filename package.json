@@ -1,6 +1,6 @@
 {
   "name": "openlist",
-  "version": "2026.12.29.2034A",
+  "version": "2026.12.29.2107C",
   "description": "通过 OpenList/AList API 接入外部网盘音乐库",
   "private": true,
   "scripts": {

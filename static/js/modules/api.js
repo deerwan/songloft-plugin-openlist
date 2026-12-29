@@ -139,6 +139,11 @@ export function fetchPreloadStatus() {
     return pluginFetch('./api/preload/status');
 }
 
+// 待压缩的超大 PNG 封面清单(插件页后台用 canvas 压缩后回传)
+export function fetchPendingCovers() {
+    return pluginFetch('./api/cover/pending');
+}
+
 // 浏览器原生 canvas 压缩后的封面回传插件缓存
 export function uploadCoverCache(configName, path, mime, base64) {
     return pluginFetch('./api/cover-cache', {
