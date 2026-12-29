@@ -16,7 +16,8 @@
 - **歌词显示**:优先读取音频同级同名 `.lrc`,没有同名 `.lrc` 时以 `Range` 读取音频头部并解析内嵌歌词(ID3 USLT / FLAC VORBIS LYRICS / MP4 ©lyr),远程歌曲在播放界面也能显示歌词
 - **播放解析**:播放时实时解析直链——`raw_url` 指向 OpenList 自身(代理/本地)时直接使用;指向第三方网盘 CDN 的快照直链因可能过期,改走 `/d/<path>?sign=` 每次重新解析新直链
 - **全局搜索**:聚合所有已配置服务器的 `fs/search`,接入 Songloft 搜索
-- **封面与歌词代理**:优先代理 OpenList 的 thumb;无 thumb 时先读 64KB 头部解析 FLAC PICTURE / ID3 APIC / MP4 `covr` 偏移与长度,再用**一次精准 Range 只取图片字节**(最多 10MB),不拉取整段音频前缀。对超过 120KB 的内嵌 PNG 封面(如 3000×3000 / 8MB 的超大图),先流式返回原图并带 `X-Cover-Needs-Compress: 1`,由浏览器原生 canvas 缩放到 400px 转小体积 JPEG 后回传 `/api/cover-cache` 写入插件内存缓存(实测 8.38MB PNG → 37KB JPEG),之后所有请求直接命中压缩图;普通小图与 thumb 走插件 LRU 缓存 + 7 天浏览器缓存。手动跟随 `/d` 的 302 跳转;歌词按同名 `.lrc` → 内嵌歌词顺序回退
+- **封面与歌词代理**:优先代理 OpenList 的 thumb;无 thumb 时先读 64KB 头部解析 FLAC PICTURE / ID3 APIC / MP4 `covr` 偏移与长度,再用**一次精准 Range 只取图片字节**(最多 10MB),不拉取整段音频前缀。直链/文件元信息与封面偏移均带内存缓存(列表并发渲染每首冷请求只需 1 次 `fs/get`,热请求零上游调用);对超过 120KB 的内嵌 PNG 封面(如 3000×3000 / 8MB 的超大图),先流式返回原图并带 `X-Cover-Needs-Compress: 1`,由浏览器原生 canvas 缩放到 400px 转小体积 JPEG 后回传 `/api/cover-cache` 写入插件内存缓存(实测 8.38MB PNG → 37KB JPEG),之后所有请求直接命中压缩图;普通小图与 thumb 走插件 LRU 缓存 + 7 天浏览器缓存。歌词按同名 `.lrc` → 内嵌歌词顺序回退
+- **二进制传输优化**:宿主 QuickJS 的 `Response.arrayBuffer()` 逐字节 `substr+parseInt`,8MB 封面需 800 万次字符串切片并阻塞整个事件循环。本插件挂接宿主异步 fetch 帧直接取 `bodyHex`,用原生 `__go_buffer_to_string(hex,'base64')` 转换并以 `{base64:true}` 写流式响应,热封面命中约 0.12s,冷并发 20 张封面由 19.9s 降至约 8s
 - **内存预加载(切歌加速)**:「服务器管理」页可设置预加载歌曲数(默认 5,0~20 可自定义;0 = 关闭)。播放或切歌时**只预热接下来 N 首的 OpenList 播放直链**到插件内存,页面仅对紧接着 1 首用 `<audio preload="metadata">` 预取音频头部;**不提前拉取封面**(用户可能立刻切歌,封面尤其 8MB 原图会抢带宽、拖慢起播)。直链缓存带 8 分钟 TTL 与数量上限;超大 PNG 封面只在当前歌曲稳定起播 1.5s 后按需用浏览器 canvas 压缩并回传缓存,切歌立即取消
 
 > **默认跳过规则**:递归扫描时默认跳过名为 `attachments` 的目录(任意层级、不区分大小写——部分网盘在每个目录下生成该文件夹并塞满空文件),以及 0 字节的空音频文件;跳过的目录与空文件数会显示在任务结果和定时任务结果里。
@@ -64,7 +65,7 @@ npm run build       # produce dist/openlist.jsplugin.zip
 npm run validate    # verify plugin.json hashes
 ```
 
-测试脚本位于上层 `../test-harness/`(使用 esbuild 将 TS 源码打包为 CJS 后在 Node/jsdom 中直接运行),覆盖扫描、后台任务、自动建歌单、定时任务、路由、播放、歌词、内嵌标签与文件名解析、超大内嵌封面精准提取与压缩回传缓存、服务器改密、预加载与前端 UI(共 82 项)。
+测试脚本位于上层 `../test-harness/`(使用 esbuild 将 TS 源码打包为 CJS 后在 Node/jsdom 中直接运行),覆盖扫描、后台任务、自动建歌单、定时任务、路由、播放、歌词、内嵌标签与文件名解析、超大内嵌封面精准提取与压缩回传缓存、服务器改密、预加载与前端 UI(共 83 项)。
 
 要求宿主版本 ≥ 2.9.5。
 

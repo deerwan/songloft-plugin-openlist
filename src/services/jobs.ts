@@ -366,7 +366,13 @@ async function advanceImport(job: JobRecord): Promise<void> {
   const batch = job.files.slice(job.importIndex, job.importIndex + IMPORT_BATCH_SIZE)
   try {
     const inputs = await mapLimit(batch, IMPORT_PROBE_CONCURRENCY, f => buildSongInputAsync(job.configName, f))
-    const created = await songloft.songs.create(inputs)
+    // 插件已自行读取内嵌 TITLE/ARTIST/ALBUM 与封面地址,关闭宿主导入即后台探测,
+    // 否则 1798 首会在后台持续拉取音频头/封面,把 OpenList 与插件沙箱打满,拖慢播放与列表渲染
+    const createSongs = songloft.songs.create as unknown as (
+      inputs: unknown[],
+      options?: { probeMetadata?: boolean },
+    ) => Promise<unknown>
+    const created = await createSongs(inputs, { probeMetadata: false })
     const list = Array.isArray(created) ? created : []
     let ok = 0
     for (let i = 0; i < batch.length; i++) {

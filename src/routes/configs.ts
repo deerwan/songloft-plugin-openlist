@@ -8,6 +8,8 @@ import {
   getPlayMode, savePlayMode, getPreloadCount, savePreloadCount,
 } from '../config'
 import { testConnection, clearToken } from '../services/openlist-client'
+import { clearStreamUrlCache } from '../services/stream'
+import { clearCoverCaches } from '../services/cover-store'
 import type { OpenListConfig } from '../types'
 
 export function parseBody(req: HTTPRequest): Record<string, any> {
@@ -52,6 +54,8 @@ export function mountConfigsRoutes(router: Router): void {
     else configs.push(config)
     await saveConfigs(configs)
     clearToken(config.name) // 凭证变更,清掉旧 token
+    clearStreamUrlCache(config.name)
+    clearCoverCaches(config.name)
     return jsonResponse({ success: true })
   })
 
@@ -76,6 +80,8 @@ export function mountConfigsRoutes(router: Router): void {
     configs[idx] = next
     await saveConfigs(configs)
     clearToken(name) // 凭证变更,清掉旧 token
+    clearStreamUrlCache(name)
+    clearCoverCaches(name)
     return jsonResponse({ success: true, name: next.name, url: next.url, username: next.username })
   })
 
@@ -84,6 +90,8 @@ export function mountConfigsRoutes(router: Router): void {
     const configs = await getConfigs()
     await saveConfigs(configs.filter(c => c.name !== params.id))
     clearToken(params.id)
+    clearStreamUrlCache(params.id)
+    clearCoverCaches(params.id)
     return jsonResponse({ success: true })
   })
 

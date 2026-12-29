@@ -7,46 +7,28 @@
 import { jsonResponse, parseQuery } from '@songloft/plugin-sdk'
 import type { Router } from '@songloft/plugin-sdk'
 import { getConfig } from '../config'
-import { getFile, listFiles } from '../services/openlist-client'
+import { listFiles } from '../services/openlist-client'
+import { getCachedStreamRequest } from '../services/stream'
 import { extractEmbeddedLyric } from '../services/embedded-lyrics'
 import {
-  getCoverImage, coverCacheGet, coverCacheKey, coverCachePut, readBytesViaServer,
+  fetchCoverRaw, coverCacheKey, coverCachePut, readBytesViaServer,
 } from '../services/cover-store'
 import { stripExtension, joinPath } from '../types'
 
 const LYRIC_RANGE_BYTES = 256 * 1024
 
-/** 宿主 __dispatchHTTP 用 JSON.stringify 序列化响应,二进制必须走 base64 字符串 */
-function base64Encode(bytes: Uint8Array): string {
-  let binary = ''
-  const CHUNK = 0x8000
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + CHUNK)))
-  }
-  return btoa(binary)
-}
-
-function imageResponse(mime: string, data: Uint8Array, extraHeaders: Record<string, string> = {}) {
-  return {
-    statusCode: 200,
-    headers: { 'Content-Type': mime, ...extraHeaders },
-    body: base64Encode(data),
-    bodyEncoding: 'base64',
-  }
-}
-
 interface StreamHandle {
   respond(input: { status: number; headers: Record<string, string> }): Promise<void>
-  write(data: Uint8Array): Promise<void>
+  write(data: string | Uint8Array, options?: { base64?: boolean }): Promise<void>
   end(): Promise<void>
   abort(): Promise<void>
 }
 
-/** 二进制图片必须走宿主流式响应,普通 HTTPResponseData.body 只接受字符串 */
-function sendImage(
+/** 二进制图片走宿主流式响应;base64 直接写出,让宿主零编解码写原始字节 */
+function sendImageBase64(
   req: unknown,
   mime: string,
-  data: Uint8Array,
+  base64: string,
   extraHeaders: Record<string, string> = {},
 ): any {
   const createStream = (req as { createStream?: () => StreamHandle })?.createStream
@@ -55,9 +37,9 @@ function sendImage(
     void (async () => {
       try {
         await stream.respond({ status: 200, headers: { 'Content-Type': mime, ...extraHeaders } })
-        const CHUNK = 256 * 1024
-        for (let i = 0; i < data.length; i += CHUNK) {
-          await stream.write(data.subarray(i, Math.min(data.length, i + CHUNK)))
+        const CHUNK = 192 * 1024 // base64 字符数(144KB 二进制)
+        for (let i = 0; i < base64.length; i += CHUNK) {
+          await stream.write(base64.substring(i, i + CHUNK), { base64: true })
         }
         await stream.end()
       } catch {
@@ -66,7 +48,12 @@ function sendImage(
     })()
     return stream
   }
-  return imageResponse(mime, data, extraHeaders)
+  return {
+    statusCode: 200,
+    headers: { 'Content-Type': mime, ...extraHeaders },
+    body: base64,
+    bodyEncoding: 'base64',
+  }
 }
 
 export function mountProxyRoutes(router: Router): void {
@@ -82,18 +69,17 @@ export function mountProxyRoutes(router: Router): void {
     if (!config) return jsonResponse({ error: 'Config not found' }, 404)
 
     try {
-      const cached = coverCacheGet(coverCacheKey(configName, path))
-      const image = cached || await getCoverImage(config, path)
+      const image = await fetchCoverRaw(config, path)
       if (!image) return jsonResponse({ error: 'No cover available' }, 404)
       const headers: Record<string, string> = {
         'Cache-Control': image.needsCompress ? 'no-store' : 'public, max-age=604800',
-        'X-Cover-Cache': cached ? 'hit' : 'miss',
+        'X-Cover-Cache': image.cached ? 'hit' : 'miss',
         'X-Cover-Compressed': image.compressed ? '1' : '0',
         'X-Cover-Needs-Compress': image.needsCompress ? '1' : '0',
         'X-Cover-Source': image.source,
       }
       // 大 PNG 不写浏览器缓存,便于前端压缩后回传替换
-      return sendImage(req, image.mime, image.data, headers)
+      return sendImageBase64(req, image.mime, image.base64, headers)
     } catch (e) {
       return jsonResponse({ error: String((e as Error)?.message || e) }, 502)
     }
@@ -127,6 +113,7 @@ export function mountProxyRoutes(router: Router): void {
     coverCachePut(coverCacheKey(configName, path), {
       mime,
       data: bytes,
+      base64: b64,
       compressed: true,
       source: 'embedded',
       needsCompress: false,
@@ -152,8 +139,8 @@ export function mountProxyRoutes(router: Router): void {
       const baseName = stripExtension(path.substring(lastSlash + 1))
       let related: string[] = []
       try {
-        const info = await getFile(config, path)
-        related = info.related || []
+        const request = await getCachedStreamRequest(config, path)
+        related = request.info?.related || []
       } catch (e) {
         if (!/object not found/i.test(String((e as Error)?.message || e))) throw e
       }

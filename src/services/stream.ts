@@ -17,7 +17,7 @@ import { getFile, resolveSignedUrl } from './openlist-client'
 export async function readAudioHead(config: OpenListConfig, path: string, bytes = 128 * 1024): Promise<Uint8Array> {
   let url: string
   try {
-    url = (await buildStreamRequest(config, path)).url
+    url = (await getCachedStreamRequest(config, path)).url
   } catch (err) {
     if (/object not found/i.test(String((err as Error)?.message || err))) {
       url = await resolveSignedUrl(config, path)
@@ -97,6 +97,61 @@ export async function buildStreamRequest(
     url += `?sign=${encodeURIComponent(info.sign)}`
   }
   return { url, info }
+}
+
+// ===== 直链解析缓存(播放 / 封面 / 歌词共用) =====
+// 每次 fs/get 都是一次 OpenList API 往返。列表并发渲染时一首歌可能触发
+// 直链 + 封面 + 歌词多条请求,共享这一层缓存可把每首的 API 调用压到 1 次。
+
+const URL_CACHE_MAX_ENTRIES = 120
+const URL_TTL_MS = 8 * 60 * 1000
+
+interface CachedUrl {
+  request: StreamRequest
+  expiresAt: number
+}
+
+const urlCache = new Map<string, CachedUrl>()
+
+function urlCacheKey(configName: string, path: string): string {
+  return `${configName}|${path}`
+}
+
+/** 命中缓存时零上游请求;未命中则实时解析并缓存 OpenList 自身稳定直链 */
+export async function getCachedStreamRequest(config: OpenListConfig, path: string): Promise<StreamRequest> {
+  const key = urlCacheKey(config.name, path)
+  const hit = urlCache.get(key)
+  if (hit) {
+    if (hit.expiresAt > Date.now()) {
+      urlCache.delete(key)
+      urlCache.set(key, hit)
+      return hit.request
+    }
+    urlCache.delete(key)
+  }
+  const request = await buildStreamRequest(config, path)
+  const base = config.url.replace(/\/+$/, '')
+  // 第三方 CDN 快照会过期,不缓存;只缓存 OpenList 自身 /p/ 或相对直链
+  if (!/^https?:\/\//i.test(request.url) || request.url.indexOf(base) === 0) {
+    urlCache.delete(key)
+    urlCache.set(key, { request, expiresAt: Date.now() + URL_TTL_MS })
+    while (urlCache.size > URL_CACHE_MAX_ENTRIES) {
+      const oldest = urlCache.keys().next().value
+      if (oldest === undefined) break
+      urlCache.delete(oldest)
+    }
+  }
+  return request
+}
+
+export function clearStreamUrlCache(configName: string): void {
+  for (const key of Array.from(urlCache.keys())) {
+    if (key.startsWith(`${configName}|`)) urlCache.delete(key)
+  }
+}
+
+export function streamUrlCacheStats(): { urls: number; maxUrls: number } {
+  return { urls: urlCache.size, maxUrls: URL_CACHE_MAX_ENTRIES }
 }
 
 // ===== 对外流 token(供音箱直连的 /stream/:token 与 topone 直推) =====
