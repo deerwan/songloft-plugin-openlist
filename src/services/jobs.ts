@@ -12,6 +12,9 @@
 
 import type { OpenListConfig } from '../types'
 import { stripExtension } from '../types'
+import { getConfig } from '../config'
+import { readAudioHead } from './stream'
+import { extractEmbeddedTags } from './embedded-tags'
 import {
   FolderScanner,
   SCAN_MAX_DIRS,
@@ -120,6 +123,7 @@ interface JobRecord extends JobView {
 
 const ACTIVE_JOB_KEY = 'openlist_active_job'
 const IMPORT_BATCH_SIZE = 100
+const IMPORT_PROBE_CONCURRENCY = 4
 const PLAYLIST_BATCH_SIZE = 100
 /** 下载并发数:网盘下载单文件延迟高,并发下载可显著缩短整体耗时 */
 export const DOWNLOAD_CONCURRENCY = 4
@@ -146,11 +150,27 @@ function errMsg(e: unknown): string {
   return String((e as Error)?.message || e)
 }
 
-/** 解析 "歌手 - 歌名" 文件名,否则歌名即全部文件名(与前端/搜索保持一致) */
-function parseTrackName(baseName: string): { title: string; artist: string } {
-  const m = baseName.match(/^(.+?)\s*-\s*(.+)$/)
-  if (m) return { artist: m[1].trim(), title: m[2].trim() }
-  return { artist: '', title: baseName }
+/**
+ * 文件名回退解析:网盘里同时存在「歌名 - 歌手」和「歌手 - 歌名」两种命名,
+ * 优先用所在目录名(常为歌手名)判断左右归属;无法判断时按「歌名 - 歌手」处理。
+ * 真实标题/歌手优先由 buildSongInputAsync 从音频内嵌标签读取。
+ */
+export function parseFilename(baseName: string, dirName = ''): { title: string; artist: string } {
+  const decoded = baseName.includes('+') ? baseName.replace(/\+/g, ' ') : baseName
+  const idx = decoded.indexOf(' - ')
+  if (idx > 0) {
+    const left = decoded.substring(0, idx).trim()
+    const right = decoded.substring(idx + 3).trim()
+    const dir = dirName.trim()
+    if (dir && right === dir) return { title: left, artist: right }
+    if (dir && left === dir) return { artist: left, title: right }
+    return { title: left, artist: right }
+  }
+  const dash = decoded.indexOf('-')
+  if (dash > 0 && !/\s/.test(decoded)) {
+    return { title: decoded.substring(dash + 1).trim(), artist: decoded.substring(0, dash).trim() }
+  }
+  return { artist: '', title: decoded }
 }
 
 /** 插件歌词代理地址:优先同名 .lrc,找不到时回退音频内嵌歌词 */
@@ -160,7 +180,9 @@ export function buildLyricUrl(configName: string, path: string): string {
 
 export function buildSongInput(configName: string, file: ScannedAudioFile) {
   const base = stripExtension(file.name)
-  const meta = parseTrackName(base)
+  const parent = file.path.substring(0, file.path.lastIndexOf('/'))
+  const dirName = parent.substring(parent.lastIndexOf('/') + 1)
+  const meta = parseFilename(base, dirName)
   return {
     title: meta.title || file.name,
     artist: meta.artist || configName,
@@ -172,6 +194,35 @@ export function buildSongInput(configName: string, file: ScannedAudioFile) {
     lyricSource: 'url',
     lyricRemoteUrl: buildLyricUrl(configName, file.path),
   }
+}
+
+/** 并发受限的 map,避免批量探测标签时打满网盘与宿主 */
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let idx = 0
+  const workers = Math.min(limit, items.length)
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (idx < items.length) {
+      const i = idx++
+      out[i] = await fn(items[i])
+    }
+  }))
+  return out
+}
+
+/** 读取音频头部内嵌 TITLE/ARTIST/ALBUM,失败时安全回退到文件名解析 */
+export async function buildSongInputAsync(configName: string, file: ScannedAudioFile) {
+  const input = buildSongInput(configName, file)
+  try {
+    const config = await getConfig(configName)
+    if (!config) return input
+    const head = await readAudioHead(config, file.path)
+    const tags = extractEmbeddedTags(head)
+    if (tags.title) input.title = tags.title
+    if (tags.artist) input.artist = tags.artist
+    if (tags.album) input.album = tags.album
+  } catch { /* 标签不可读时用文件名回退,不中断入库 */ }
+  return input
 }
 
 /**
@@ -305,7 +356,8 @@ async function advanceImport(job: JobRecord): Promise<void> {
   }
   const batch = job.files.slice(job.importIndex, job.importIndex + IMPORT_BATCH_SIZE)
   try {
-    const created = await songloft.songs.create(batch.map(f => buildSongInput(job.configName, f)))
+    const inputs = await mapLimit(batch, IMPORT_PROBE_CONCURRENCY, f => buildSongInputAsync(job.configName, f))
+    const created = await songloft.songs.create(inputs)
     const list = Array.isArray(created) ? created : []
     let ok = 0
     for (let i = 0; i < batch.length; i++) {

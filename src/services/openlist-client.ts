@@ -33,9 +33,9 @@ interface ApiEnvelope<T> {
   data: T
 }
 
-/** 弱网:单次 API 请求给足 15s 预算,失败/5xx 自动退避重试(内部头不会转发到上游) */
-const API_FETCH_TIMEOUT_MS = '15000'
-const MAX_TRANSIENT_RETRIES = 2
+/** 弱网:单次 API 请求给足 10s 预算,网络异常/5xx 自动重试一次(内部头不会转发到上游) */
+const API_FETCH_TIMEOUT_MS = '10000'
+const MAX_TRANSIENT_RETRIES = 1
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -125,8 +125,12 @@ async function apiCall<T>(config: OpenListConfig, path: string, body: Record<str
 
   type CallResult = Awaited<ReturnType<typeof doCall>>
   const isAuthError = (r: CallResult) => r.status === 401 || r.envelope?.code === 401
+  // SMB 对含空格路径返回的 500 "object not found" 是确定性错误,
+  // 不重试,直接让上层走 fs/list + /p/ 代理前缀回退,避免每次播放多等两轮
+  const isDeterministicNotFound = (r: CallResult) =>
+    r.envelope !== null && r.envelope.code === 500 && /object not found/i.test(r.envelope.message || '')
   const isTransient = (r: CallResult) =>
-    r.status === 0 || r.status >= 500 || (r.envelope !== null && r.envelope.code >= 500)
+    !isDeterministicNotFound(r) && (r.status === 0 || r.status >= 500 || (r.envelope !== null && r.envelope.code >= 500))
 
   let token = await getToken(config)
   let authRetries = 0
@@ -147,7 +151,7 @@ async function apiCall<T>(config: OpenListConfig, path: string, body: Record<str
     }
     if (isTransient(result) && transientRetries < MAX_TRANSIENT_RETRIES) {
       transientRetries++
-      await sleep(200 * transientRetries)
+      await sleep(150 * transientRetries)
       continue
     }
     break

@@ -12,14 +12,13 @@ import { buildPublicStreamUrl } from '../services/stream'
 import { isAudioFile, stripExtension } from '../types'
 import type { OpenListConfig, OpenListFileItem } from '../types'
 import { parseBody } from './configs'
+import { parseFilename } from '../services/jobs'
 
 const MAX_RESULTS_PER_SERVER = 50
 
-/** 解析 "歌手 - 歌名" 文件名,否则歌名即全部文件名 */
-function parseTrackName(baseName: string): { title: string; artist: string } {
-  const m = baseName.match(/^(.+?)\s*-\s*(.+)$/)
-  if (m) return { artist: m[1].trim(), title: m[2].trim() }
-  return { artist: '', title: baseName }
+function dirNameOf(path: string): string {
+  const parent = (path || '').substring(0, path.lastIndexOf('/'))
+  return parent.substring(parent.lastIndexOf('/') + 1)
 }
 
 /**
@@ -73,7 +72,7 @@ export function mountSearchRoutes(router: Router): void {
         const { config, items } = r.value
         for (const item of items) {
           if (item.isDir || !isAudioFile(item.name)) continue
-          const meta = parseTrackName(stripExtension(item.name))
+          const meta = parseFilename(stripExtension(item.name), dirNameOf(item.path))
           results.push({
             title: meta.title,
             artist: meta.artist || config.name, // 无歌手信息时用服务器名作来源标识
@@ -129,7 +128,7 @@ export function mountSearchRoutes(router: Router): void {
       const { configName, items } = result.value
       for (const item of items) {
         if (item.isDir || !isAudioFile(item.name)) continue
-        const meta = parseTrackName(stripExtension(item.name))
+        const meta = parseFilename(stripExtension(item.name), dirNameOf(item.path))
         if (!meta.title) continue
 
         // 评分逻辑:hint 的 title/artist 匹配度(大小写不敏感)

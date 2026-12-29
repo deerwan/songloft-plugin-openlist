@@ -6,7 +6,7 @@
 
 import type { OpenListConfig } from '../types'
 import { FolderScanner } from './folder-scan'
-import { buildSongInput } from './jobs'
+import { buildSongInputAsync, mapLimit } from './jobs'
 
 const BATCH_SIZE = 100
 const MAX_SCAN_STEPS = 5000
@@ -90,7 +90,8 @@ export async function syncFolderPlaylist(input: PlaylistSyncInput): Promise<Play
       songs: unknown[],
       options?: { probeMetadata?: boolean },
     ) => Promise<unknown[]>
-    const created = await createSongs(batch.map(f => buildSongInput(input.configName, f)), { probeMetadata: false })
+    const inputs = await mapLimit(batch, 4, f => buildSongInputAsync(input.configName, f))
+    const created = await createSongs(inputs, { probeMetadata: false })
     const list = Array.isArray(created) ? created : []
     for (let j = 0; j < batch.length; j++) {
       const id = (list[j] as { id?: number } | undefined)?.id

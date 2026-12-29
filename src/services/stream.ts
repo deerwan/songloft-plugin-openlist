@@ -13,6 +13,27 @@ import type { OpenListConfig } from '../types'
 import { getPublicHost } from '../config'
 import { getFile, resolveSignedUrl } from './openlist-client'
 
+/** 拉取音频头部字节(供标签/歌词解析),带 Range 限制避免整首下载 */
+export async function readAudioHead(config: OpenListConfig, path: string, bytes = 128 * 1024): Promise<Uint8Array> {
+  let url: string
+  try {
+    url = (await buildStreamRequest(config, path)).url
+  } catch (err) {
+    if (/object not found/i.test(String((err as Error)?.message || err))) {
+      url = await resolveSignedUrl(config, path)
+    } else {
+      throw err
+    }
+  }
+  const resp = await fetch(url, {
+    headers: { Range: `bytes=0-${bytes - 1}`, 'X-Fetch-Timeout-Ms': '10000' },
+  })
+  if (!resp.ok && resp.status !== 206) {
+    throw new Error(`Audio head fetch failed: ${resp.status}`)
+  }
+  return new Uint8Array(await resp.arrayBuffer())
+}
+
 export interface StreamRequest {
   url: string
   headers?: Record<string, string>

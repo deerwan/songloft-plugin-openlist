@@ -27,7 +27,7 @@ async function fetchFollowRedirects(url: string, headers: Record<string, string>
   let current = url
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const resp = await fetch(current, {
-      headers: { ...headers, 'X-Fetch-No-Redirect': '1', 'X-Fetch-Timeout-Ms': '15000' },
+      headers: { ...headers, 'X-Fetch-No-Redirect': '1', 'X-Fetch-Timeout-Ms': '10000' },
     })
     if (resp.status >= 300 && resp.status < 400 && hop < MAX_REDIRECTS) {
       const loc = resp.headers.get('location')

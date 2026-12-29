@@ -12,6 +12,7 @@
 - **整文件夹入库 / 建歌单**:多选模式下可直接勾选文件夹(无需进入文件夹逐首选择),后端 4 路并发递归扫描全部子目录里的音频文件后批量入库或写入歌单,大文件夹带进度、可取消、可后台运行
 - **定期拉取歌单(推荐)**:按间隔自动扫描指定 OpenList 目录,登记远程歌曲并原子替换对应歌单成员;远端增删歌曲后歌单自动同步,无需手动维护
 - **在线直接播放(不复制文件)**:入库后的歌曲保持为远程歌曲,Songloft 播放时调用本插件实时解析 OpenList 直链并直接向 OpenList 拉流,不下载/复制文件;可在设置里选择「直连 OpenList 直链」或「经插件对外流 `/stream`」(URL 永不过期,每次播放实时解析新直链)
+- **标题与标签**:入库时以 `Range` 读取音频头部,优先采用内嵌 `TITLE / ARTIST / ALBUM`(MP3 ID3v2 `TIT2/TPE1/TALB`、FLAC VORBIS `TITLE/ARTIST/ALBUM`、MP4/M4A `©nam/©ART/©alb`);标签缺失时再按文件名解析(默认「歌名 - 歌手」,并结合所在目录名兼容「歌手 - 歌名」,同时还原 `+` 为空格),避免把歌手名当成歌名
 - **歌词显示**:优先读取音频同级同名 `.lrc`,没有同名 `.lrc` 时以 `Range` 读取音频头部并解析内嵌歌词(ID3 USLT / FLAC VORBIS LYRICS / MP4 ©lyr),远程歌曲在播放界面也能显示歌词
 - **播放解析**:播放时实时解析直链——`raw_url` 指向 OpenList 自身(代理/本地)时直接使用;指向第三方网盘 CDN 的快照直链因可能过期,改走 `/d/<path>?sign=` 每次重新解析新直链
 - **全局搜索**:聚合所有已配置服务器的 `fs/search`,接入 Songloft 搜索
@@ -51,7 +52,7 @@
   - **直连 OpenList 直链**(默认):返回实时解析出的 OpenList 直链(带 `sign` 签名)。
   - **经插件对外流 `/stream/:token`**:返回插件自身的对外流地址(URL 永不过期),每次播放时 302 到实时解析的新直链,适合直链会过期或需要固定播放地址的场景;需要能推导出对外地址(Docker 部署请在「对外地址」里填写)。
 - 同名 `.lrc` 优先;没有 `.lrc` 时插件会请求音频头部的 `Range: bytes=0-262143`,解析 MP3 ID3 USLT、FLAC VORBIS `LYRICS` / `UNSYNCEDLYRICS`、MP4/M4A `©lyr` 内嵌歌词。
-- **断点续传与弱网播放**:插件不做字节中转,只解析出可播放的 OpenList 真实地址,播放端与 OpenList 之间直接支持 HTTP `Range` 请求(拖动进度/续播返回 `206 Partial Content`);OpenList API 调用设置 15s 超时并对网络异常/5xx 自动退避重试,凭证过期自动重登一次;部分 SMB 存储对路径含空格的文件在 `fs/get` 报 `object not found`,插件会自动用 `fs/list` 签名与 `/p/` 代理前缀拼出可播放直链。
+- **断点续传与弱网播放**:插件不做字节中转,只解析出可播放的 OpenList 真实地址,播放端与 OpenList 之间直接支持 HTTP `Range` 请求(拖动进度/续播返回 `206 Partial Content`);OpenList API 调用设置 10s 超时,仅对网络异常/5xx 退避重试一次,确定性的 `object not found` 不重试以免内网加载卡顿,凭证过期自动重登一次;部分 SMB 存储对路径含空格的文件在 `fs/get` 报 `object not found`,插件会自动用 `fs/list` 签名与 `/p/` 代理前缀拼出可播放直链。
 
 ## 开发
 
@@ -62,7 +63,7 @@ npm run build       # produce dist/openlist.jsplugin.zip
 npm run validate    # verify plugin.json hashes
 ```
 
-测试脚本位于上层 `../test-harness/`(使用 esbuild 将 TS 源码打包为 CJS 后在 Node/jsdom 中直接运行),覆盖扫描、后台任务、定时任务、路由、播放、歌词、歌单同步与前端 UI。
+测试脚本位于上层 `../test-harness/`(使用 esbuild 将 TS 源码打包为 CJS 后在 Node/jsdom 中直接运行),覆盖扫描、后台任务、定时任务、路由、播放、歌词、内嵌标签与文件名解析、歌单同步与前端 UI(共 67 项)。
 
 要求宿主版本 ≥ 2.9.5。
 
@@ -75,7 +76,7 @@ src/                     # 后端(QuickJS 沙箱)
 ├── routes/              # configs / browser / search / playback / proxy / jobs / schedules
 └── services/            # openlist-client(REST + token 缓存)/ stream(直链)/ folder-scan(递归扫描)/
                          # jobs(后台任务)/ schedules(定时调度)/ playlist-sync(定期拉取歌单)/
-                         # embedded-lyrics(音频内嵌歌词解析)
+                         # embedded-tags(内嵌标题/歌手/专辑解析)/ embedded-lyrics(音频内嵌歌词解析)
 static/                  # 前端
 ├── index.html           # UI 入口
 ├── css/style.css        # 仅消费主程序注入的 --md-* CSS 变量
