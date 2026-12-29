@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（留空则自动生成日期版本，格式：Y.M.D）'
+        description: '版本号（留空则自动生成带时分版本，格式：Y.M.D.HHMM，后缀默认 A；可填如 2026.12.29.2031B 区分构建）'
         required: false
         default: ''
 
@@ -31,7 +31,7 @@ jobs:
           if [ -n "${{ github.event.inputs.version }}" ]; then
             VERSION="${{ github.event.inputs.version }}"
           else
-            VERSION="$(date +'%Y.%-m.%-d')"
+            VERSION="$(date +'%Y.%-m.%-d.%H%M')A"
           fi
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
           echo "Generated version: ${VERSION}"

@@ -283,6 +283,41 @@ async function handleConfirmPlaylist() {
     }
 }
 
+/** 复制到本地时的默认目标文件夹名:单选文件夹取其名,否则用 OpenList_<服务器> */
+function defaultTargetFolder(items) {
+    if (items.length === 1 && items[0].type === 'directory') return items[0].name;
+    return `OpenList_${AppState.currentServer}`;
+}
+
+function openCopyDialog() {
+    const items = getSelectedItems();
+    if (!items.length) return showSnackbar('请先选择音频文件或文件夹', 'warning');
+    document.getElementById('copyTargetFolder').value = defaultTargetFolder(items);
+    document.getElementById('copyDialog').classList.add('show');
+}
+
+async function handleConfirmCopy() {
+    const items = getSelectedItems();
+    if (!items.length) {
+        document.getElementById('copyDialog').classList.remove('show');
+        return showSnackbar('请先选择音频文件或文件夹', 'warning');
+    }
+    const targetFolder = document.getElementById('copyTargetFolder').value.trim();
+    if (!targetFolder) return showSnackbar('请输入目标文件夹名', 'warning');
+    document.getElementById('copyDialog').classList.remove('show');
+    try {
+        await startJob({
+            type: 'copy',
+            configName: AppState.currentServer,
+            items: toJobItems(items),
+            targetFolder,
+        });
+        setSelectMode(false);
+    } catch (e) {
+        startJobError('复制失败:', e);
+    }
+}
+
 // ---------- 事件绑定 ----------
 function bindEvents() {
     // 迷你播放器控件
@@ -391,6 +426,11 @@ function bindEvents() {
     document.getElementById('fabSelectAllBtn').addEventListener('click', toggleSelectAll);
     document.getElementById('fabImportBtn').addEventListener('click', handleDirectImport);
     document.getElementById('fabPlaylistBtn').addEventListener('click', openPlaylistDialog);
+    document.getElementById('fabCopyBtn').addEventListener('click', openCopyDialog);
+    document.getElementById('cancelCopyBtn').addEventListener('click', () => {
+        document.getElementById('copyDialog').classList.remove('show');
+    });
+    document.getElementById('confirmCopyBtn').addEventListener('click', handleConfirmCopy);
 
     // 歌单对话框
     document.getElementById('cancelPlaylistBtn').addEventListener('click', () => {

@@ -16,6 +16,7 @@ import { getConfig } from '../config'
 import { readAudioHead } from './stream'
 import { extractEmbeddedTags } from './embedded-tags'
 import { inspectEmbeddedCover } from './embedded-cover'
+import { extractAudioDuration } from './audio-duration'
 import { ensurePlaylistTarget, playlistMarker, setPlaylistMembers } from './playlist-target'
 import {
   FolderScanner,
@@ -228,6 +229,9 @@ export async function buildSongInputAsync(configName: string, file: ScannedAudio
     if (tags.title) input.title = tags.title
     if (tags.artist) input.artist = tags.artist
     if (tags.album) input.album = tags.album
+    // 自行解析时长(FLAC/MP3),避免宿主因 duration=0 在后台逐首探测音频
+    const duration = extractAudioDuration(head, file.size || 0)
+    if (duration > 0) input.duration = duration
     // 内嵌封面统一指向插件封面代理:按需精准 Range 提取,宿主探测不再因头部上限漏掉大图
     if (inspectEmbeddedCover(head)) input.coverUrl = buildCoverUrl(configName, file.path)
   } catch { /* 标签不可读时用文件名回退,不中断入库 */ }

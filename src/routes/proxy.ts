@@ -16,6 +16,31 @@ import {
 import { stripExtension, joinPath } from '../types'
 
 const LYRIC_RANGE_BYTES = 256 * 1024
+const LYRIC_CACHE_MAX_ENTRIES = 300
+const LYRIC_TTL_MS = 30 * 60 * 1000
+const lyricCache = new Map<string, { lyric: string; expiresAt: number }>()
+
+function lyricCacheGet(key: string): string {
+  const hit = lyricCache.get(key)
+  if (!hit) return ''
+  if (hit.expiresAt <= Date.now()) {
+    lyricCache.delete(key)
+    return ''
+  }
+  lyricCache.delete(key)
+  lyricCache.set(key, hit)
+  return hit.lyric
+}
+
+function lyricCachePut(key: string, lyric: string): void {
+  lyricCache.delete(key)
+  lyricCache.set(key, { lyric, expiresAt: Date.now() + LYRIC_TTL_MS })
+  while (lyricCache.size > LYRIC_CACHE_MAX_ENTRIES) {
+    const oldest = lyricCache.keys().next().value
+    if (oldest === undefined) break
+    lyricCache.delete(oldest)
+  }
+}
 
 interface StreamHandle {
   respond(input: { status: number; headers: Record<string, string> }): Promise<void>
@@ -101,24 +126,20 @@ export function mountProxyRoutes(router: Router): void {
     const b64 = String(data.data || '')
     if (!configName || !path || !b64) return jsonResponse({ error: 'Missing fields' }, 400)
     if (!/^image\/(jpeg|png|webp)$/i.test(mime)) return jsonResponse({ error: 'Unsupported mime' }, 400)
-    let bytes: Uint8Array
-    try {
-      const bin = atob(b64)
-      bytes = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    } catch {
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64) || b64.length % 4 !== 0) {
       return jsonResponse({ error: 'Invalid base64' }, 400)
     }
-    if (!bytes.length || bytes.length > 512 * 1024) return jsonResponse({ error: 'Image too large' }, 400)
+    const bytes = Math.floor(b64.length * 3 / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)
+    if (bytes <= 0 || bytes > 512 * 1024) return jsonResponse({ error: 'Image too large' }, 400)
     coverCachePut(coverCacheKey(configName, path), {
       mime,
-      data: bytes,
       base64: b64,
+      bytes,
       compressed: true,
       source: 'embedded',
       needsCompress: false,
     })
-    return jsonResponse({ success: true, bytes: bytes.length })
+    return jsonResponse({ success: true, bytes })
   })
 
   // 歌词代理 — 返回格式须符合主程序 LyricFetcher 期望
@@ -131,6 +152,12 @@ export function mountProxyRoutes(router: Router): void {
 
     const config = await getConfig(configName)
     if (!config) return fail('Config not found')
+
+    const cacheKey = `${configName}|${path}`
+    const cachedLyric = lyricCacheGet(cacheKey)
+    if (cachedLyric) {
+      return jsonResponse({ code: 0, data: { lyric: cachedLyric, tlyric: '', rlyric: '', lxlyric: '' } })
+    }
 
     try {
       // 找同级 .lrc:优先用 fs/get 的 related;fs/get 失败或 related 为空时回退列目录
@@ -155,7 +182,10 @@ export function mountProxyRoutes(router: Router): void {
         const result = await readBytesViaServer(config, joinPath(parent, lyricName))
         if (result.status === 200) {
           const text = new TextDecoder('utf-8').decode(result.body).replace(/^\uFEFF/, '').trim()
-          if (text) return jsonResponse({ code: 0, data: { lyric: text, tlyric: '', rlyric: '', lxlyric: '' } })
+          if (text) {
+            lyricCachePut(cacheKey, text)
+            return jsonResponse({ code: 0, data: { lyric: text, tlyric: '', rlyric: '', lxlyric: '' } })
+          }
         }
       }
 
@@ -164,6 +194,7 @@ export function mountProxyRoutes(router: Router): void {
       if (head.status === 200 || head.status === 206) {
         const embedded = extractEmbeddedLyric(head.body)
         if (embedded) {
+          lyricCachePut(cacheKey, embedded)
           return jsonResponse({ code: 0, data: { lyric: embedded, tlyric: '', rlyric: '', lxlyric: '' } })
         }
       }

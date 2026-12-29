@@ -29,6 +29,9 @@ function actionText(s) {
         const max = s.maxSongs ? `，最多 ${s.maxSongs} 首` : '';
         return `定期拉取歌单「${name}」${max}`;
     }
+    if (s.action === 'copy') {
+        return `复制到本地「${s.targetFolder || s.dirName || s.name}」`;
+    }
     return '仅入库曲库（在线播放，不复制文件）';
 }
 
@@ -37,7 +40,7 @@ function statusText(s) {
     if (!s.lastStatus) return '尚未运行';
     if (s.lastStatus === 'done') {
         const parts = [];
-        parts.push(s.action === 'playlist' ? `歌单 ${s.lastDone} 首` : `已入库 ${s.lastDone} 首`);
+        parts.push(s.action === 'playlist' ? `歌单 ${s.lastDone} 首` : s.action === 'copy' ? `已复制 ${s.lastDone} 首` : `已入库 ${s.lastDone} 首`);
         if (s.lastSkipped) parts.push(`跳过 ${s.lastSkipped} 首`);
         if (s.lastFailed) parts.push(`失败 ${s.lastFailed} 首`);
         if (s.lastMessage) parts.push(s.lastMessage);
@@ -125,6 +128,7 @@ export function resetScheduleForm() {
     const actionEl = document.getElementById('schedAction');
     const playlistNameEl = document.getElementById('schedPlaylistName');
     const maxSongsEl = document.getElementById('schedMaxSongs');
+    const targetFolderEl = document.getElementById('schedTargetFolder');
     const serverEl = document.getElementById('schedServerSelect');
     if (nameEl) nameEl.value = '';
     if (pathEl) pathEl.value = '';
@@ -133,6 +137,7 @@ export function resetScheduleForm() {
     if (actionEl) actionEl.value = 'playlist';
     if (playlistNameEl) playlistNameEl.value = '';
     if (maxSongsEl) maxSongsEl.value = '0';
+    if (targetFolderEl) targetFolderEl.value = '';
     if (serverEl) serverEl.value = AppState.currentServer || '';
     syncPlaylistGroup();
     const saveBtn = document.getElementById('addScheduleBtn');
@@ -143,18 +148,23 @@ export function resetScheduleForm() {
 
 function syncPlaylistGroup() {
     const select = document.getElementById('schedAction');
-    const group = document.getElementById('schedPlaylistGroup');
-    if (group) group.style.display = (select && select.value === 'playlist') ? '' : 'none';
+    const action = select ? select.value : 'playlist';
+    const playlistGroup = document.getElementById('schedPlaylistGroup');
+    if (playlistGroup) playlistGroup.style.display = action === 'playlist' ? '' : 'none';
+    const copyGroup = document.getElementById('schedCopyGroup');
+    if (copyGroup) copyGroup.style.display = action === 'copy' ? '' : 'none';
 }
 
 function readScheduleForm() {
     const unit = document.getElementById('schedIntervalUnit').value;
     const rawInterval = Number(document.getElementById('schedInterval').value);
     const maxRaw = Number(document.getElementById('schedMaxSongs').value);
+    const targetFolderEl = document.getElementById('schedTargetFolder');
     return {
         configName: document.getElementById('schedServerSelect').value,
         path: document.getElementById('schedPath').value.trim(),
         action: document.getElementById('schedAction').value,
+        targetFolder: targetFolderEl ? targetFolderEl.value.trim() : '',
         playlistName: document.getElementById('schedPlaylistName').value.trim(),
         maxSongs: Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : 0,
         intervalMinutes: unit === 'hours' ? rawInterval * 60 : rawInterval,
@@ -195,7 +205,9 @@ function handleEditSchedule(id) {
     editingId = s.id;
     document.getElementById('schedServerSelect').value = s.configName;
     document.getElementById('schedPath').value = s.path;
-    document.getElementById('schedAction').value = s.action === 'import' ? 'import' : 'playlist';
+    document.getElementById('schedAction').value = s.action === 'import' ? 'import' : s.action === 'copy' ? 'copy' : 'playlist';
+    const targetFolderEl = document.getElementById('schedTargetFolder');
+    if (targetFolderEl) targetFolderEl.value = s.targetFolder || '';
     document.getElementById('schedPlaylistName').value = s.playlistName || '';
     document.getElementById('schedMaxSongs').value = String(s.maxSongs || 0);
     const minutes = s.intervalMinutes || 60;

@@ -62,6 +62,17 @@ export async function buildStreamRequest(
     throw new Error('Invalid OpenList file path')
   }
 
+  // SMB 对含空格路径的 fs/get 会稳定返回 object not found,记住后直接走 /p/ 回退,
+  // 避免每首含空格歌曲每次冷解析都白打一次失败请求
+  const key = `${config.name}|${path}`
+  if (spacePathFallback.has(key)) {
+    try {
+      return { url: await resolveSignedUrl(config, path) }
+    } catch {
+      spacePathFallback.delete(key)
+    }
+  }
+
   let info: Awaited<ReturnType<typeof getFile>>
   try {
     info = await getFile(config, path)
@@ -69,6 +80,7 @@ export async function buildStreamRequest(
     // 部分 SMB 存储对路径含空格的文件在 fs/get 上报 object not found,
     // 回退到 fs/list 的 sign + /p/ 代理前缀,仍可实时拿到可播放直链
     if (/object not found/i.test(String((err as Error)?.message || err))) {
+      if (path.indexOf(' ') >= 0) spacePathFallback.add(key)
       return { url: await resolveSignedUrl(config, path) }
     }
     throw err
@@ -112,6 +124,8 @@ interface CachedUrl {
 }
 
 const urlCache = new Map<string, CachedUrl>()
+/** 已确认 fs/get 报 object not found 的含空格路径,后续直接走 /p/ 签名回退 */
+const spacePathFallback = new Set<string>()
 
 function urlCacheKey(configName: string, path: string): string {
   return `${configName}|${path}`
@@ -147,6 +161,9 @@ export async function getCachedStreamRequest(config: OpenListConfig, path: strin
 export function clearStreamUrlCache(configName: string): void {
   for (const key of Array.from(urlCache.keys())) {
     if (key.startsWith(`${configName}|`)) urlCache.delete(key)
+  }
+  for (const key of Array.from(spacePathFallback)) {
+    if (key.startsWith(`${configName}|`)) spacePathFallback.delete(key)
   }
 }
 

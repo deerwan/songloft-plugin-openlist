@@ -216,7 +216,14 @@
                         <select class="text-field" id="schedAction" aria-label="任务类型">
                             <option value="playlist">定期拉取为歌单（推荐，自动替换歌单成员）</option>
                             <option value="import">仅入库曲库（在线播放，不复制文件）</option>
+                            <option value="copy">入库并复制到本地音乐文件夹</option>
                         </select>
+                    </div>
+                    <div id="schedCopyGroup" style="display:none">
+                        <div class="form-group" style="margin-top:12px">
+                            <label class="form-label" for="schedTargetFolder">本地目标文件夹名（留空取远端文件夹名）</label>
+                            <input type="text" class="text-field" id="schedTargetFolder" placeholder="例如: 周杰伦备份" aria-label="本地目标文件夹名">
+                        </div>
                     </div>
                     <div id="schedPlaylistGroup">
                         <div class="form-group" style="margin-top:12px">
@@ -263,6 +270,26 @@
                 <div class="card-body" id="scheduleList">
                     <div class="empty-state"><span class="material-symbols-outlined">schedule</span>暂无定时任务，可在上方新建</div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Copy to Local Dialog -->
+    <div id="copyDialog" class="dialog-overlay" role="dialog" aria-modal="true">
+        <div class="dialog" style="max-width: 360px;">
+            <div class="dialog-title">复制到本地音乐文件夹</div>
+            <div class="dialog-content">
+                <div class="form-group">
+                    <label class="form-label" for="copyTargetFolder">目标文件夹名（位于 Songloft 本地音乐目录下）</label>
+                    <input type="text" class="text-field" id="copyTargetFolder" placeholder="例如: 周杰伦" aria-label="目标文件夹名">
+                </div>
+                <div class="form-label" style="margin-top:10px;color:var(--md-on-surface-variant);font-size:12px">
+                    将递归扫描所选文件夹并复制音频到本地，默认跳过 attachments 目录与空文件，保留子目录结构；已是本地歌曲会自动跳过。复制时会一并写入歌曲标签、封面与歌词。
+                </div>
+            </div>
+            <div class="dialog-actions">
+                <button class="btn-text" id="cancelCopyBtn">取消</button>
+                <button class="btn-filled" id="confirmCopyBtn">开始复制</button>
             </div>
         </div>
     </div>
@@ -353,6 +380,9 @@
             </button>
             <button class="btn-filled" id="fabPlaylistBtn" style="background:var(--md-secondary);color:var(--md-on-secondary)">
                 <span class="material-symbols-outlined" style="font-size:18px;">playlist_add</span> 建歌单
+            </button>
+            <button class="btn-filled" id="fabCopyBtn">
+                <span class="material-symbols-outlined" style="font-size:18px;">folder_copy</span> 复制到本地
             </button>
         </div>
     </div>

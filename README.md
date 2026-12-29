@@ -2,7 +2,7 @@
 
 通过 OpenList / AList REST API 接入外部网盘音乐库的 [Songloft](https://github.com/songloft-org/songloft) 音源插件。
 
-> 当前版本专注于 **远程在线播放 OpenList 文件** 与 **定期拉取 OpenList 目录生成/更新歌单**(参考 [BBC-LEARNING](https://github.com/jerryrat/BBC-LEARNING) 的定时歌单模式),不把音频二次复制到本地。「复制到本地」已暂时停用。
+> 支持 **远程在线播放 OpenList 文件**、**定期拉取 OpenList 目录生成/更新歌单**(参考 [BBC-LEARNING](https://github.com/jerryrat/BBC-LEARNING) 的定时歌单模式),以及 **把歌曲复制到本地音乐文件夹**(保留目录结构、并发下载、写入标签/封面/歌词)。
 
 ## 功能
 
@@ -45,7 +45,7 @@
 4. 列表里可随时 **启用/停用**、**立即执行**、**编辑** 或 **删除**;每项显示上次运行结果(同步数量、新增/移除、跳过、失败原因)和下次执行时间。
 5. **常驻运行**:插件启动时会尝试自动把自己加入宿主「常驻运行」列表,避免空闲卸载导致定时器停摆;若宿主版本不支持,请在插件菜单里手动开启 **常驻运行**。同一时刻只允许一个活动任务(手动任务与定时任务共用队列)。
 
-> 定时任务也支持「仅入库」动作:只把音频登记进曲库(远程歌曲,在线播放),不创建/替换歌单。「复制到本地」动作已暂时停用,API 会返回明确提示。
+> 定时任务也支持「仅入库」动作(只登记远程歌曲,在线播放)与「入库并复制到本地」动作(复制到本地音乐目录下指定文件夹,可在表单里填写目标文件夹名)。
 
 ### 在线直接播放(不复制文件)
 
@@ -56,16 +56,27 @@
 - 同名 `.lrc` 优先;没有 `.lrc` 时插件会请求音频头部的 `Range: bytes=0-262143`,解析 MP3 ID3 USLT、FLAC VORBIS `LYRICS` / `UNSYNCEDLYRICS`、MP4/M4A `©lyr` 内嵌歌词。
 - **断点续传与弱网播放**:插件不做字节中转,只解析出可播放的 OpenList 真实地址,播放端与 OpenList 之间直接支持 HTTP `Range` 请求(拖动进度/续播返回 `206 Partial Content`);OpenList API 调用设置 10s 超时,仅对网络异常/5xx 退避重试一次,确定性的 `object not found` 不重试以免内网加载卡顿,凭证过期自动重登一次;部分 SMB 存储对路径含空格的文件在 `fs/get` 报 `object not found`,插件会自动用 `fs/list` 签名与 `/p/` 代理前缀拼出可播放直链。
 
+### 复制歌曲到本地音乐文件夹
+
+1. 在「文件浏览」页点右上角 **多选**,勾选音频文件或整个文件夹(可多选)。
+2. 点底部 **复制到本地**,填写目标文件夹名(默认取所选文件夹名,位于 Songloft 设置的本地音乐目录下),确认开始。
+3. 任务会递归扫描(默认跳过 `attachments` 目录与 0 字节空文件),先批量登记远程歌曲,再 4 路并发下载到本地;保留网盘子目录结构,已是本地歌曲自动跳过。
+4. 下载时宿主会把标题/歌手/专辑、封面与歌词写入本地文件(`embed_metadata: true`);完成后原远程歌曲记录会转为本地歌曲,不再需要在线解析。
+5. 进度对话框显示登记/下载两阶段计数、当前文件、失败明细;支持后台运行与取消。未配置本地音乐目录(`music_path`)时会给出明确失败提示。
+
 ## 开发
 
 ```bash
 npm install
-npm run dev         # watch + auto-upload to local Songloft
-npm run build       # produce dist/openlist.jsplugin.zip
-npm run validate    # verify plugin.json hashes
+npm run dev            # watch + auto-upload to local Songloft
+npm run build          # produce dist/openlist.jsplugin.zip
+npm run validate       # verify plugin.json hashes
+npm run version:set    # 生成带时分与字母后缀的版本号并写入 plugin.json/package.json
 ```
 
-测试脚本位于上层 `../test-harness/`(使用 esbuild 将 TS 源码打包为 CJS 后在 Node/jsdom 中直接运行),覆盖扫描、后台任务、自动建歌单、定时任务、路由、播放、歌词、内嵌标签与文件名解析、超大内嵌封面精准提取与压缩回传缓存、服务器改密、预加载与前端 UI(共 83 项)。
+版本号格式为 `YYYY.M.D.HHMM<字母>`(如 `2026.12.29.2031A`),同一分钟内多次构建可用 `node scripts/version.mjs --set --letter=B` 递增字母区分。
+
+测试脚本位于上层 `../test-harness/`(使用 esbuild 将 TS 源码打包为 CJS 后在 Node/jsdom 中直接运行),覆盖扫描、后台任务、复制到本地、自动建歌单、定时任务、路由、播放、歌词、内嵌标签/时长解析、超大内嵌封面精准提取与压缩回传缓存、服务器改密、预加载与前端 UI(共 86 项)。
 
 要求宿主版本 ≥ 2.9.5。
 

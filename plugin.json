@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/songloft-org/plugin-toolchain/main/schemas/plugin.schema.json",
   "name": "OpenList",
-  "version": "2026.12.29",
+  "version": "2026.12.29.2034A",
   "description": "通过 OpenList/AList API 接入外部网盘音乐库",
   "author": "deerwan",
   "homepage": "https://github.com/AI20261022/songloft-plugin-openlist",
@@ -23,6 +23,6 @@
   ],
   "updateUrl": "https://raw.githubusercontent.com/AI20261022/songloft-plugin-openlist/main/plugin.json",
   "download_url": "https://github.com/AI20261022/songloft-plugin-openlist/releases/download/v2026.12.29/openlist.jsplugin.zip",
-  "entryHash": "c0f0f197d46292e2bcf0db1ab6b0a6cbec46599b3ffd601189540817368a516a",
-  "zipHash": "b0f418aaf7f8367d62279f4d5c6d3de4dc9a184948be523f6c279ad07ebd04ce"
+  "entryHash": "3ce2377db5d8245fee2de0ab329d331e38c3ae9d318a539698e0d5be740aa4ab",
+  "zipHash": "c2caecf6a0ece0b92c7afc8ce7b98d3c3f1a99e9f37cc971ebdb0abee074ed51"
 }

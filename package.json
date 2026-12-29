@@ -1,12 +1,13 @@
 {
   "name": "openlist",
-  "version": "2026.12.29",
+  "version": "2026.12.29.2034A",
   "description": "通过 OpenList/AList API 接入外部网盘音乐库",
   "private": true,
   "scripts": {
     "build": "songloft-plugin build",
     "dev": "songloft-plugin dev",
     "validate": "songloft-plugin validate",
+    "version:set": "node scripts/version.mjs --set",
     "publish:release": "songloft-plugin publish"
   },
   "devDependencies": {
