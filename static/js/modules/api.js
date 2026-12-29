@@ -41,6 +41,17 @@ export function addServerConfig(config) {
     });
 }
 
+export function fetchServerConfig(name) {
+    return pluginFetch('./lists/' + encodeURIComponent(name) + '/config');
+}
+
+export function updateServerConfig(name, patch) {
+    return pluginFetch('./lists/' + encodeURIComponent(name), {
+        method: 'PUT',
+        body: JSON.stringify(patch)
+    });
+}
+
 export function deleteServerConfig(name) {
     return pluginFetch('./lists/' + encodeURIComponent(name), { method: 'DELETE' });
 }
@@ -70,51 +81,78 @@ export function fetchDirectoryItems(serverName, path) {
     return pluginFetch(`./lists/${encodeURIComponent(serverName)}/items?${q}`);
 }
 
-// ---------- 主程序 Core API ----------
+// ---------- 后台任务(文件夹入库 / 建歌单 / 复制到本地) ----------
+// 任务在插件后端逐步推进,前端轮询进度;单次请求不会因为大文件夹而超时
 
-/**
- * 解析文件名元数据:支持 "歌手 - 歌名" 格式,其余情况歌名即全部文件名
- */
-function parseTrackName(fileName) {
-    const base = fileName.replace(/\.[^.]+$/, '').trim();
-    const m = base.match(/^(.+?)\s*-\s*(.+)$/);
-    if (m) return { artist: m[1].trim(), title: m[2].trim() };
-    return { artist: '', title: base };
-}
-
-/**
- * 批量导入远程歌曲
- * 注意:浏览接口返回的条目结构为 { id: 完整路径, name, type, size },
- * 路径在 id 字段(早期误用 item.path 导致全部入库为同一首歌且无法播放)。
- * @param {Array<{id:string, name:string, size:number}>} items
- * @param {string} serverName 配置名
- * @returns {Promise<Array<{id:string}>>} 入库后的歌曲 ID 列表
- */
-export async function submitRemoteSongs(items, serverName) {
-    const reqs = items.map(item => {
-        const path = item.id; // id 即后端返回的完整文件路径
-        const meta = parseTrackName(item.name);
-        return {
-            title: meta.title,
-            artist: meta.artist || serverName,
-            album: '',
-            cover_url: '',
-            duration: 0,
-            plugin_entry_path: 'openlist',
-            source_data: JSON.stringify({ configName: serverName, path: path }),
-            dedup_key: `openlist_${serverName}_${path}`
-        };
-    });
-
-    const res = await fetch(window.location.origin + '/api/v1/songs/remote', {
+export function startJob(payload) {
+    return pluginFetch('./jobs', {
         method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify(reqs)
+        body: JSON.stringify(payload)
     });
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
-    return Array.isArray(data.songs) ? data.songs : [];
 }
+
+export function fetchJob(jobId) {
+    return pluginFetch('./jobs/' + encodeURIComponent(jobId));
+}
+
+export function cancelJob(jobId) {
+    return pluginFetch('./jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST', body: '{}' });
+}
+
+// ---------- 定时任务(定期自动扫描文件夹入库/复制到本地) ----------
+
+export function fetchSchedules() {
+    return pluginFetch('./schedules');
+}
+
+export function createSchedule(payload) {
+    return pluginFetch('./schedules', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+    });
+}
+
+export function updateSchedule(id, patch) {
+    return pluginFetch('./schedules/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify(patch)
+    });
+}
+
+export function deleteSchedule(id) {
+    return pluginFetch('./schedules/' + encodeURIComponent(id), { method: 'DELETE' });
+}
+
+export function runSchedule(id) {
+    return pluginFetch('./schedules/' + encodeURIComponent(id) + '/run', { method: 'POST', body: '{}' });
+}
+
+// 预加载(接下来 N 首的直链与封面预热到插件内存,并返回直链供页面预取)
+export function preloadTracks(configName, paths, count) {
+    return pluginFetch('./api/preload', {
+        method: 'POST',
+        body: JSON.stringify({ configName, paths, count })
+    });
+}
+
+export function fetchPreloadStatus() {
+    return pluginFetch('./api/preload/status');
+}
+
+// 待压缩的超大 PNG 封面清单(插件页后台用 canvas 压缩后回传)
+export function fetchPendingCovers() {
+    return pluginFetch('./api/cover/pending');
+}
+
+// 浏览器原生 canvas 压缩后的封面回传插件缓存
+export function uploadCoverCache(configName, path, mime, base64) {
+    return pluginFetch('./api/cover-cache', {
+        method: 'POST',
+        body: JSON.stringify({ configName, path, mime, data: base64 })
+    });
+}
+
+// ---------- 主程序 Core API ----------
 
 // 拉取全部普通歌单(分页)
 export async function fetchPlaylists() {
@@ -135,27 +173,4 @@ export async function fetchPlaylists() {
         if (page.length < limit) break;
     }
     return playlists;
-}
-
-// 创建歌单
-export async function createPlaylist(name) {
-    const res = await fetch(window.location.origin + '/api/v1/playlists', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({ name, description: 'Imported from OpenList', type: 'normal' })
-    });
-    if (!res.ok) throw new Error('创建歌单失败');
-    const playlist = await res.json();
-    return playlist.id;
-}
-
-// 向歌单添加歌曲
-export async function addSongsToPlaylist(playlistId, songIds) {
-    if (!songIds.length) return;
-    const res = await fetch(window.location.origin + `/api/v1/playlists/${playlistId}/songs`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({ song_ids: songIds })
-    });
-    if (!res.ok) throw new Error('添加歌曲到歌单失败');
 }

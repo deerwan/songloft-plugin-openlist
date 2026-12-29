@@ -71,10 +71,20 @@ export function clearSelection() {
 }
 
 export function getSelectedItems() {
-    // 只有音频文件可以导入,目录不参与
-    return AppState.items.filter(
-        i => i.type === 'file' && AppState.selectedIds.has(i.id)
-    );
+    // 文件与文件夹都可参与导入/复制:文件夹由后端递归展开全部音频
+    return AppState.items.filter(i => AppState.selectedIds.has(i.id));
+}
+
+/** 当前选中项的构成,用于操作栏与对话框文案 */
+export function getSelectionCounts() {
+    const items = getSelectedItems();
+    let files = 0;
+    let dirs = 0;
+    for (const i of items) {
+        if (i.type === 'directory') dirs++;
+        else files++;
+    }
+    return { total: items.length, files, dirs };
 }
 
 export function exitSelectMode() {

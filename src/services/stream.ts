@@ -9,13 +9,36 @@
 //    /d/<path>?sign=<sign>:每次请求重新解析新直链并 302,不受快照过期影响
 // 无论哪种方式都保留 sign 签名参数,避免开启 sign_all 的服务器拒绝访问。
 
-import type { OpenListConfig } from '../types'
+import type { OpenListConfig, OpenListFileInfo } from '../types'
+import { isAudioFile } from '../types'
 import { getPublicHost } from '../config'
-import { getFile } from './openlist-client'
+import { getFile, resolveSignedUrl, listFiles, getCachedProxyPrefix } from './openlist-client'
+
+/** 拉取音频头部字节(供标签/歌词解析),带 Range 限制避免整首下载 */
+export async function readAudioHead(config: OpenListConfig, path: string, bytes = 128 * 1024): Promise<Uint8Array> {
+  let url: string
+  try {
+    url = (await getCachedStreamRequest(config, path)).url
+  } catch (err) {
+    if (/object not found/i.test(String((err as Error)?.message || err))) {
+      url = await resolveSignedUrl(config, path)
+    } else {
+      throw err
+    }
+  }
+  const resp = await fetch(url, {
+    headers: { Range: `bytes=0-${bytes - 1}`, 'X-Fetch-Timeout-Ms': '10000' },
+  })
+  if (!resp.ok && resp.status !== 206) {
+    throw new Error(`Audio head fetch failed: ${resp.status}`)
+  }
+  return new Uint8Array(await resp.arrayBuffer())
+}
 
 export interface StreamRequest {
   url: string
   headers?: Record<string, string>
+  info?: OpenListFileInfo
 }
 
 function encodePathSegments(path: string): string {
@@ -40,7 +63,29 @@ export async function buildStreamRequest(
     throw new Error('Invalid OpenList file path')
   }
 
-  const info = await getFile(config, path)
+  // SMB 对含空格路径的 fs/get 会稳定返回 object not found,记住后直接走 /p/ 回退,
+  // 避免每首含空格歌曲每次冷解析都白打一次失败请求
+  const key = `${config.name}|${path}`
+  if (spacePathFallback.has(key)) {
+    try {
+      return { url: await resolveSignedUrl(config, path) }
+    } catch {
+      spacePathFallback.delete(key)
+    }
+  }
+
+  let info: Awaited<ReturnType<typeof getFile>>
+  try {
+    info = await getFile(config, path)
+  } catch (err) {
+    // 部分 SMB 存储对路径含空格的文件在 fs/get 上报 object not found,
+    // 回退到 fs/list 的 sign + /p/ 代理前缀,仍可实时拿到可播放直链
+    if (/object not found/i.test(String((err as Error)?.message || err))) {
+      if (path.indexOf(' ') >= 0) spacePathFallback.add(key)
+      return { url: await resolveSignedUrl(config, path) }
+    }
+    throw err
+  }
   const base = config.url.replace(/\/+$/, '')
 
   if (info.rawUrl) {
@@ -54,7 +99,7 @@ export async function buildStreamRequest(
       if (info.sign && !/[?&]sign=/.test(url)) {
         url += (url.includes('?') ? '&' : '?') + `sign=${encodeURIComponent(info.sign)}`
       }
-      return { url }
+      return { url, info }
     }
     // 第三方 CDN 直链是快照,可能已过期 → 落入下方 /d 路由实时解析
   }
@@ -64,7 +109,105 @@ export async function buildStreamRequest(
   if (info.sign) {
     url += `?sign=${encodeURIComponent(info.sign)}`
   }
-  return { url }
+  return { url, info }
+}
+
+// ===== 直链解析缓存(播放 / 封面 / 歌词共用) =====
+// 每次 fs/get 都是一次 OpenList API 往返。列表并发渲染时一首歌可能触发
+// 直链 + 封面 + 歌词多条请求,共享这一层缓存可把每首的 API 调用压到 1 次。
+
+const URL_CACHE_MAX_ENTRIES = 600
+const URL_TTL_MS = 2 * 60 * 60 * 1000
+
+interface CachedUrl {
+  request: StreamRequest
+  expiresAt: number
+}
+
+const urlCache = new Map<string, CachedUrl>()
+/** 已确认 fs/get 报 object not found 的含空格路径,后续直接走 /p/ 签名回退 */
+const spacePathFallback = new Set<string>()
+const siblingWarmInFlight = new Set<string>()
+
+function urlCacheKey(configName: string, path: string): string {
+  return `${configName}|${path}`
+}
+
+function putUrlCache(key: string, request: StreamRequest): void {
+  urlCache.delete(key)
+  urlCache.set(key, { request, expiresAt: Date.now() + URL_TTL_MS })
+  while (urlCache.size > URL_CACHE_MAX_ENTRIES) {
+    const oldest = urlCache.keys().next().value
+    if (oldest === undefined) break
+    urlCache.delete(oldest)
+  }
+}
+
+/**
+ * 同目录兄弟歌曲直链预热:一次 fs/list 拿到同目录全部文件 sign,
+ * 结合已记录的 /p/ 代理前缀直接构造直链,让「下一首」解析零上游请求。
+ * 后台异步执行,失败静默忽略。
+ */
+async function warmSiblingUrls(config: OpenListConfig, path: string): Promise<void> {
+  const lastSlash = path.lastIndexOf('/')
+  if (lastSlash < 0) return
+  const parent = lastSlash <= 0 ? '/' : path.substring(0, lastSlash)
+  const warmKey = `${config.name}|${parent}`
+  if (siblingWarmInFlight.has(warmKey)) return
+  siblingWarmInFlight.add(warmKey)
+  try {
+    const prefix = getCachedProxyPrefix(config)
+    if (!prefix) return
+    const items = await listFiles(config, parent, 100)
+    const base = `${prefix.origin}${prefix.relPrefix}`
+    for (const item of items) {
+      if (item.isDir || !isAudioFile(item.name)) continue
+      const p = parent === '/' ? `/${item.name}` : `${parent}/${item.name}`
+      const key = urlCacheKey(config.name, p)
+      if (urlCache.has(key)) continue
+      let url = base + encodePathSegments(p.replace(/^\/+/, ''))
+      if (item.sign) url += `?sign=${encodeURIComponent(item.sign)}`
+      putUrlCache(key, { url })
+    }
+  } catch { /* 预热失败不影响主流程 */ } finally {
+    siblingWarmInFlight.delete(warmKey)
+  }
+}
+
+/** 命中缓存时零上游请求;未命中则实时解析并缓存 OpenList 自身稳定直链 */
+export async function getCachedStreamRequest(config: OpenListConfig, path: string): Promise<StreamRequest> {
+  const key = urlCacheKey(config.name, path)
+  const hit = urlCache.get(key)
+  if (hit) {
+    if (hit.expiresAt > Date.now()) {
+      urlCache.delete(key)
+      urlCache.set(key, hit)
+      return hit.request
+    }
+    urlCache.delete(key)
+  }
+  const request = await buildStreamRequest(config, path)
+  const base = config.url.replace(/\/+$/, '')
+  // 第三方 CDN 快照会过期,不缓存;只缓存 OpenList 自身 /p/ 或相对直链
+  if (!/^https?:\/\//i.test(request.url) || request.url.indexOf(base) === 0) {
+    putUrlCache(key, request)
+    // 音频直链解析后,后台预热同目录兄弟歌曲(列表/专辑顺序播放时下一首直接命中)
+    if (isAudioFile(path)) setTimeout(() => { void warmSiblingUrls(config, path) }, 0)
+  }
+  return request
+}
+
+export function clearStreamUrlCache(configName: string): void {
+  for (const key of Array.from(urlCache.keys())) {
+    if (key.startsWith(`${configName}|`)) urlCache.delete(key)
+  }
+  for (const key of Array.from(spacePathFallback)) {
+    if (key.startsWith(`${configName}|`)) spacePathFallback.delete(key)
+  }
+}
+
+export function streamUrlCacheStats(): { urls: number; maxUrls: number } {
+  return { urls: urlCache.size, maxUrls: URL_CACHE_MAX_ENTRIES }
 }
 
 // ===== 对外流 token(供音箱直连的 /stream/:token 与 topone 直推) =====

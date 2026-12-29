@@ -1,7 +1,7 @@
 // 视图:服务器管理(Tab 1)
 // 职责:渲染服务器列表、服务器下拉选项;不含事件绑定(由 app.js 绑定)
 
-import { fetchServerConfigs, fetchSettings } from './api.js';
+import { fetchServerConfigs, fetchServerConfig, fetchSettings } from './api.js';
 import { AppState } from './state.js';
 import { showSnackbar, escapeHtml } from './ui.js';
 
@@ -39,6 +39,9 @@ export function renderServerList() {
                 <div class="list-item-subtitle">${escapeHtml(server.url)}</div>
             </div>
             <div class="list-item-trailing">
+                <button class="btn-icon" data-action="edit-server" title="修改配置/密码">
+                    <span class="material-symbols-outlined">edit</span>
+                </button>
                 <button class="btn-icon danger" data-action="delete-server" title="删除">
                     <span class="material-symbols-outlined">delete</span>
                 </button>
@@ -72,7 +75,45 @@ export async function loadSettings() {
         const settings = await fetchSettings();
         const input = document.getElementById('publicHostInput');
         if (input) input.value = settings.publicHost || '';
+        const modeSel = document.getElementById('playModeSelect');
+        if (modeSel) modeSel.value = settings.playMode === 'stream' ? 'stream' : 'direct';
+        const preloadInput = document.getElementById('preloadCountInput');
+        if (preloadInput) preloadInput.value = settings.preloadCount !== undefined ? settings.preloadCount : 5;
     } catch (_) { /* ignore */ }
+}
+
+/** 打开「修改服务器配置」对话框(不回显密码) */
+export async function openServerEditDialog(name) {
+    const dialog = document.getElementById('serverEditDialog');
+    const nameInput = document.getElementById('editServerName');
+    const urlInput = document.getElementById('editServerUrl');
+    const userInput = document.getElementById('editServerUsername');
+    const passInput = document.getElementById('editServerPassword');
+    nameInput.value = name;
+    urlInput.value = '';
+    userInput.value = '';
+    passInput.value = '';
+    dialog.classList.add('show');
+    try {
+        const cfg = await fetchServerConfig(name);
+        if (document.getElementById('editServerName').value !== name) return;
+        urlInput.value = cfg.url || '';
+        userInput.value = cfg.username || '';
+    } catch (e) {
+        showSnackbar('读取服务器配置失败:' + e.message, 'error');
+    }
+}
+
+export function closeServerEditDialog() {
+    document.getElementById('serverEditDialog').classList.remove('show');
+}
+
+export function readServerEditForm() {
+    return {
+        url: document.getElementById('editServerUrl').value.trim(),
+        username: document.getElementById('editServerUsername').value.trim(),
+        password: document.getElementById('editServerPassword').value,
+    };
 }
 
 /**
