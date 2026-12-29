@@ -3,7 +3,7 @@
 
 import { jsonResponse } from '@songloft/plugin-sdk'
 import type { Router, HTTPRequest } from '@songloft/plugin-sdk'
-import { getConfigs, saveConfigs, getConfig, getPublicHost, savePublicHost } from '../config'
+import { getConfigs, saveConfigs, getConfig, getPublicHost, savePublicHost, getPlayMode, savePlayMode } from '../config'
 import { testConnection, clearToken } from '../services/openlist-client'
 import type { OpenListConfig } from '../types'
 
@@ -87,20 +87,33 @@ export function mountConfigsRoutes(router: Router): void {
     return jsonResponse({ name: config.name, url: config.url, username: config.username || '' })
   })
 
-  // 读取全局设置(对外地址)
+  // 读取全局设置(对外地址 / 播放方式)
   router.get('/settings', async () => {
     const publicHost = await getPublicHost()
-    return jsonResponse({ publicHost })
+    const playMode = await getPlayMode()
+    return jsonResponse({ publicHost, playMode })
   })
 
-  // 保存全局设置(对外地址:音箱可达的 Songloft 宿主地址,Docker 部署必填)
+  // 保存全局设置(对外地址 / 播放方式)
   router.post('/settings', async (req) => {
     const data = parseBody(req)
-    const publicHost = String(data.publicHost || '')
-    if (publicHost && !/^https?:\/\//i.test(publicHost.trim())) {
-      return jsonResponse({ error: 'publicHost 须以 http:// 或 https:// 开头' }, 400)
+    if (data.playMode !== undefined && data.playMode !== 'direct' && data.playMode !== 'stream') {
+      return jsonResponse({ error: 'playMode 仅支持 direct 或 stream' }, 400)
     }
-    await savePublicHost(publicHost)
-    return jsonResponse({ success: true, publicHost: await getPublicHost() })
+    if (data.publicHost !== undefined) {
+      const publicHost = String(data.publicHost || '')
+      if (publicHost && !/^https?:\/\//i.test(publicHost.trim())) {
+        return jsonResponse({ error: 'publicHost 须以 http:// 或 https:// 开头' }, 400)
+      }
+      await savePublicHost(publicHost)
+    }
+    if (data.playMode !== undefined) {
+      await savePlayMode(String(data.playMode))
+    }
+    return jsonResponse({
+      success: true,
+      publicHost: await getPublicHost(),
+      playMode: await getPlayMode(),
+    })
   })
 }

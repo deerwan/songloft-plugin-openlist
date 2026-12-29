@@ -9,6 +9,7 @@ import { AppState, toggleItemSelection, getSelectedItems, getSelectionCounts, pa
 import { showSnackbar, escapeHtml } from './modules/ui.js';
 import { startJob, resumeJob, bindJobEvents } from './modules/job-view.js';
 import { loadServerConfigs, readServerForm, clearServerForm, loadSettings } from './modules/config-view.js';
+import { loadSchedules, bindScheduleEvents, resetScheduleForm } from './modules/schedule-view.js';
 import {
     loadDirectory, renderBrowserList, updateBrowserChrome, updateSelectionBar, setSelectMode,
     setViewMode, updateViewToggleBtn, toggleSelectAll,
@@ -23,6 +24,8 @@ function switchTab(tabId) {
     if (content) content.classList.add('active');
     const tabBtn = document.querySelector(`.tab-item[data-tab="${tabId}"]`);
     if (tabBtn) tabBtn.classList.add('active');
+    // 切到定时任务页时刷新列表与服务器下拉
+    if (tabId === 'schedules') loadSchedules();
 }
 
 // ---------- 服务器管理动作 ----------
@@ -103,6 +106,21 @@ function handleAutoFillPublicHost() {
         showSnackbar('已填入,但 localhost/127.0.0.1 仅限本机,音箱无法访问', 'warning');
     } else {
         showSnackbar('已填入当前访问地址,确认后点保存');
+    }
+}
+
+async function handleSavePlayMode() {
+    const select = document.getElementById('playModeSelect');
+    const playMode = select ? select.value : 'direct';
+    const btn = document.getElementById('savePlayModeBtn');
+    btn.disabled = true;
+    try {
+        await saveSettings({ playMode });
+        showSnackbar(playMode === 'stream' ? '已切换为经插件对外流播放' : '已切换为直连 OpenList 直链播放', 'success');
+    } catch (e) {
+        showSnackbar('保存失败:' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
     }
 }
 
@@ -318,6 +336,9 @@ function bindEvents() {
     document.getElementById('testServerBtn').addEventListener('click', handleTestServer);
     document.getElementById('savePublicHostBtn').addEventListener('click', handleSavePublicHost);
     document.getElementById('autoFillPublicHostBtn').addEventListener('click', handleAutoFillPublicHost);
+    document.getElementById('savePlayModeBtn').addEventListener('click', handleSavePlayMode);
+    // 定时任务页
+    bindScheduleEvents();
 
     // 服务器列表:删除按钮(事件委托)
     document.getElementById('serverList').addEventListener('click', e => {
@@ -395,6 +416,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateViewToggleBtn();
     await loadServerConfigs();
     await loadSettings();
+    resetScheduleForm();
     await restoreLastBrowse();
     // 只有一台服务器且无浏览记忆时直接加载,免去手动选择步骤
     if (!AppState.currentServer && AppState.servers.length === 1) {

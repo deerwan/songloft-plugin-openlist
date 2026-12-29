@@ -9,6 +9,7 @@ import { mountSearchRoutes } from './routes/search'
 import { mountPlaybackRoutes } from './routes/playback'
 import { mountProxyRoutes } from './routes/proxy'
 import { mountJobsRoutes } from './routes/jobs'
+import { mountSchedulesRoutes } from './routes/schedules'
 
 const router = createRouter()
 
@@ -18,5 +19,6 @@ mountSearchRoutes(router)    // /api/search
 mountPlaybackRoutes(router)  // /api/music/url
 mountProxyRoutes(router)     // /api/cover、/api/lyric
 mountJobsRoutes(router)      // /jobs、/jobs/:id、/jobs/:id/cancel
+mountSchedulesRoutes(router) // /schedules、/schedules/:id、/schedules/:id/run
 
 export default router

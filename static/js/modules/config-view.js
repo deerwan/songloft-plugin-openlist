@@ -72,6 +72,8 @@ export async function loadSettings() {
         const settings = await fetchSettings();
         const input = document.getElementById('publicHostInput');
         if (input) input.value = settings.publicHost || '';
+        const modeSel = document.getElementById('playModeSelect');
+        if (modeSel) modeSel.value = settings.playMode === 'stream' ? 'stream' : 'direct';
     } catch (_) { /* ignore */ }
 }
 

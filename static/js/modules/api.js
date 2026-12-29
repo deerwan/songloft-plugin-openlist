@@ -88,6 +88,34 @@ export function cancelJob(jobId) {
     return pluginFetch('./jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST', body: '{}' });
 }
 
+// ---------- 定时任务(定期自动扫描文件夹入库/复制到本地) ----------
+
+export function fetchSchedules() {
+    return pluginFetch('./schedules');
+}
+
+export function createSchedule(payload) {
+    return pluginFetch('./schedules', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+    });
+}
+
+export function updateSchedule(id, patch) {
+    return pluginFetch('./schedules/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify(patch)
+    });
+}
+
+export function deleteSchedule(id) {
+    return pluginFetch('./schedules/' + encodeURIComponent(id), { method: 'DELETE' });
+}
+
+export function runSchedule(id) {
+    return pluginFetch('./schedules/' + encodeURIComponent(id) + '/run', { method: 'POST', body: '{}' });
+}
+
 // ---------- 主程序 Core API ----------
 
 // 拉取全部普通歌单(分页)

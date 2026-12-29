@@ -8,8 +8,8 @@
 
 import { createMusicUrlHandler, jsonResponse, parseQuery } from '@songloft/plugin-sdk'
 import type { HTTPRequest, Router } from '@songloft/plugin-sdk'
-import { getConfig } from '../config'
-import { buildStreamRequest, decodeStreamToken } from '../services/stream'
+import { getConfig, getPlayMode } from '../config'
+import { buildPublicStreamUrl, buildStreamRequest, decodeStreamToken } from '../services/stream'
 
 export function mountPlaybackRoutes(router: Router): void {
   router.post('/api/music/url', createMusicUrlHandler({
@@ -23,6 +23,13 @@ export function mountPlaybackRoutes(router: Router): void {
 
         const config = await getConfig(configName)
         if (!config) throw new Error('OpenList config not found: ' + configName)
+
+        // 播放方式=stream: 返回插件对外流地址(永不过期),每次播放由 /stream/:token 实时解析 OpenList 新直链;
+        // 推导不出对外地址时回退为直链直连。
+        if (await getPlayMode() === 'stream') {
+          const streamUrl = await buildPublicStreamUrl({ configName, path })
+          if (streamUrl) return { url: streamUrl }
+        }
 
         const request = await buildStreamRequest(config, path)
         return request.headers ? { url: request.url, headers: request.headers } : request.url

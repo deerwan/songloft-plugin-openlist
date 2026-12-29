@@ -906,3 +906,41 @@ html.embed body.player-open .snackbar {
 html.embed .mini-player {
     left: 0 !important; /* embed 无左侧 rail,播放条全宽贴底 */
 }
+
+/* ── 定时任务列表 ── */
+.schedule-item { align-items: flex-start; flex-wrap: wrap; }
+.schedule-item .list-item-info { padding-top: 2px; }
+.schedule-tag {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    vertical-align: middle;
+}
+.schedule-tag.on { background: color-mix(in srgb, var(--md-primary) 14%, transparent); color: var(--md-primary); }
+.schedule-tag.off { background: color-mix(in srgb, var(--md-on-surface-variant) 16%, transparent); color: var(--md-on-surface-variant); }
+.schedule-meta {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--md-on-surface-variant);
+    word-break: break-all;
+}
+.schedule-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+.schedule-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 2px 4px 6px;
+    cursor: pointer;
+}
+.schedule-switch input { width: 16px; height: 16px; accent-color: var(--md-primary); cursor: pointer; }
+
+@media (max-width: 600px) {
+    .schedule-item .list-item-trailing.schedule-actions { width: 100%; justify-content: flex-end; }
+}

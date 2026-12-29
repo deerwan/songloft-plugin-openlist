@@ -334,6 +334,26 @@ export async function resumeJob() {
     }
 }
 
+/** 附加到指定任务(如定时任务手动触发后):打开进度对话框并开始轮询 */
+export async function attachJob(jobId) {
+    if (!jobId) return;
+    try {
+        const res = await fetchJob(jobId);
+        const job = res && res.job;
+        if (!job) return;
+        clearPoll();
+        currentJob = job;
+        pollFailures = 0;
+        writePref(ACTIVE_JOB_KEY, job.id);
+        openDialog();
+        renderJob(job);
+        if (isTerminal(job.status)) onFinished(job);
+        else schedulePoll(FIRST_POLL_DELAY_MS);
+    } catch (e) {
+        showSnackbar('获取任务进度失败：' + (e && e.message ? e.message : e), 'error');
+    }
+}
+
 /** 绑定对话框与横幅按钮(在 app.js 初始化时调用一次) */
 export function bindJobEvents() {
     document.getElementById('jobMinimizeBtn').addEventListener('click', minimizeDialog);

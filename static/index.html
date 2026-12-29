@@ -107,6 +107,32 @@
                     </div>
                 </div>
             </div>
+
+            <!-- 播放方式:入库后的歌曲保持远程,Songloft 播放时直接向 OpenList 拉流,不复制文件 -->
+            <div class="card">
+                <div class="card-header">
+                    <span class="material-symbols-outlined">play_circle</span>
+                    在线播放方式（不复制文件）
+                </div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label class="form-label" for="playModeSelect">Songloft 播放 OpenList 歌曲时</label>
+                        <select class="text-field" id="playModeSelect" aria-label="播放方式">
+                            <option value="direct">直连 OpenList 直链（默认，每次播放实时解析）</option>
+                            <option value="stream">经插件对外流 /stream（URL 永不过期，每次播放实时解析）</option>
+                        </select>
+                    </div>
+                    <div class="form-label" style="margin-top:8px;margin-bottom:12px;color:var(--md-on-surface-variant);font-size:12px">
+                        入库后的歌曲保持为远程歌曲，播放时由 Songloft 调用本插件实时解析 OpenList 直链并直接拉流，不会下载/复制到本地；只有「复制到本地」才会落盘。
+                    </div>
+                    <div class="toolbar" style="padding:0;justify-content:flex-end;gap:12px;display:flex;">
+                        <button class="btn-filled" id="savePlayModeBtn">
+                            <span class="material-symbols-outlined">save</span>
+                            保存播放方式
+                        </button>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -138,6 +164,75 @@
             <div class="card">
                 <div class="card-body" id="browserList" style="padding-top:0">
                     <div class="empty-state">请选择服务器进行浏览</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 定时任务:定期自动扫描文件夹入库(可选复制到本地) -->
+    <div class="tab-content" id="tab-schedules">
+        <div class="container">
+            <div class="card" id="scheduleFormCard">
+                <div class="card-header">
+                    <span class="material-symbols-outlined">schedule</span>
+                    新建定时任务
+                </div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label class="form-label" for="schedServerSelect">服务器</label>
+                        <select class="text-field" id="schedServerSelect" aria-label="选择服务器">
+                            <option value="">请选择服务器...</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin-top:12px">
+                        <label class="form-label" for="schedPath">要定期扫描的远端文件夹路径</label>
+                        <input type="text" class="text-field" id="schedPath" placeholder="例如: /音乐/周杰伦" aria-label="远端文件夹路径">
+                    </div>
+                    <div class="form-group" style="margin-top:12px">
+                        <label class="form-label" for="schedAction">任务类型</label>
+                        <select class="text-field" id="schedAction" aria-label="任务类型">
+                            <option value="import">仅入库（在线直接播放，不复制文件）</option>
+                            <option value="copy">入库并复制到本地音乐文件夹</option>
+                        </select>
+                    </div>
+                    <div class="form-group" id="schedTargetFolderGroup" style="margin-top:12px;display:none">
+                        <label class="form-label" for="schedTargetFolder">本地目标文件夹名（位于本地音乐目录下）</label>
+                        <input type="text" class="text-field" id="schedTargetFolder" placeholder="默认取远端文件夹名" aria-label="本地目标文件夹名">
+                    </div>
+                    <div class="form-group" style="margin-top:12px">
+                        <label class="form-label" for="schedInterval">执行间隔</label>
+                        <div style="display:flex;gap:8px;align-items:center">
+                            <input type="number" class="text-field" id="schedInterval" min="1" value="60" aria-label="执行间隔数值" style="flex:1">
+                            <select class="text-field" id="schedIntervalUnit" aria-label="执行间隔单位" style="width:110px">
+                                <option value="minutes">分钟</option>
+                                <option value="hours">小时</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-group" style="margin-top:12px">
+                        <label class="form-label" for="schedName">任务名称（留空则取文件夹名）</label>
+                        <input type="text" class="text-field" id="schedName" placeholder="例如: 周杰伦自动入库" aria-label="任务名称">
+                    </div>
+                    <div class="form-label" style="margin-top:10px;margin-bottom:12px;color:var(--md-on-surface-variant);font-size:12px">
+                        任务会按间隔自动扫描该文件夹（递归子目录）并把新音频入库；已入库的歌曲按去重自动跳过。长期无人值守请在插件菜单里开启「常驻运行」，避免宿主空闲时卸载插件导致定时暂停。
+                    </div>
+                    <div class="toolbar" style="padding:0;justify-content:flex-end;gap:12px;display:flex;">
+                        <button class="btn-text" id="cancelScheduleEditBtn" style="display:none">取消编辑</button>
+                        <button class="btn-filled" id="addScheduleBtn">
+                            <span class="material-symbols-outlined">save</span>
+                            保存定时任务
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="material-symbols-outlined">list_alt</span>
+                    已设置的定时任务
+                </div>
+                <div class="card-body" id="scheduleList">
+                    <div class="empty-state"><span class="material-symbols-outlined">schedule</span>暂无定时任务，可在上方新建</div>
                 </div>
             </div>
         </div>
@@ -178,6 +273,10 @@
         <button class="tab-item" data-tab="servers" role="tab">
             <span class="material-symbols-outlined">dns</span>
             <span>服务器管理</span>
+        </button>
+        <button class="tab-item" data-tab="schedules" role="tab">
+            <span class="material-symbols-outlined">schedule</span>
+            <span>定时任务</span>
         </button>
     </nav>
 

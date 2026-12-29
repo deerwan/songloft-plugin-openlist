@@ -4,6 +4,31 @@ import type { OpenListConfig } from './types'
 
 const CONFIG_KEY = 'openlist_configs'
 const PUBLIC_HOST_KEY = 'openlist_public_host'
+const PLAY_MODE_KEY = 'openlist_play_mode'
+
+/**
+ * 播放方式:
+ * - direct(默认): /api/music/url 直接返回实时解析出的 OpenList 直链
+ * - stream: 返回插件对外流 /stream/:token(永不过期,每次播放 302 到实时解析的新直链)
+ * 两种方式都由 Songloft 直接向 OpenList 拉流,不下载/复制文件。
+ */
+export type PlayMode = 'direct' | 'stream'
+
+export async function getPlayMode(): Promise<PlayMode> {
+  try {
+    const val = await songloft.storage.get(PLAY_MODE_KEY)
+    if (val === 'stream') return 'stream'
+  } catch (err) {
+    songloft.log.error(`[OpenList] Failed to load play mode: ${String(err)}`)
+  }
+  return 'direct'
+}
+
+export async function savePlayMode(mode: string): Promise<PlayMode> {
+  const normalized: PlayMode = mode === 'stream' ? 'stream' : 'direct'
+  await songloft.storage.set(PLAY_MODE_KEY, normalized)
+  return normalized
+}
 
 export async function getConfigs(): Promise<OpenListConfig[]> {
   try {
