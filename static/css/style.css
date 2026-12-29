@@ -580,6 +580,137 @@ select.text-field { cursor: pointer; }
     pointer-events: auto;
 }
 
+/* 多选操作栏两行布局:上行选中信息 + 全选/取消,下行三个动作(入库/歌单/复制到本地) */
+.fab-container { padding: 10px 20px 12px; }
+
+.fab-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.fab-selection-count {
+    font-weight: 500;
+    font-size: 14px;
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fab-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.fab-actions .btn-filled,
+.fab-actions .btn-outlined {
+    flex: 1;
+    justify-content: center;
+    padding: 8px 12px;
+    min-width: 0;
+}
+
+/* ============ 后台任务横幅 / 进度对话框 ============ */
+.job-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--md-radius-md, 12px);
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+    box-shadow: var(--md-shadow-1);
+}
+
+.job-banner-spinner {
+    width: 18px;
+    height: 18px;
+    border-width: 2px;
+    border-color: color-mix(in srgb, var(--md-primary) 25%, transparent);
+    border-top-color: var(--md-primary);
+}
+
+.job-banner-text {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.job-banner .btn-text { padding: 6px 10px; }
+
+.progress-track {
+    position: relative;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--md-surface-container-highest, rgba(0, 0, 0, .08));
+    overflow: hidden;
+    margin: 4px 0 14px;
+}
+
+.progress-fill {
+    height: 100%;
+    width: 0;
+    border-radius: 999px;
+    background: var(--md-primary);
+    transition: width .3s ease;
+}
+
+.progress-track.indeterminate .progress-fill {
+    position: absolute;
+    left: -40%;
+    width: 40% !important;
+    animation: job-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes job-indeterminate {
+    0% { left: -40%; }
+    100% { left: 100%; }
+}
+
+.job-status-text {
+    white-space: pre-line;
+    font-size: 14px;
+    color: var(--md-on-surface);
+    line-height: 1.6;
+    word-break: break-word;
+}
+
+.job-current-text {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--md-on-surface-variant);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.job-current-text:empty { display: none; }
+
+.job-error-list {
+    margin-top: 10px;
+    max-height: 110px;
+    overflow: auto;
+    font-size: 12px;
+    color: var(--md-error);
+}
+
+.job-error-title { font-weight: 500; margin-bottom: 4px; }
+.job-error-item { line-height: 1.5; word-break: break-all; }
+
+.dialog-hint {
+    font-size: 13px;
+    color: var(--md-on-surface-variant);
+    line-height: 1.6;
+}
+
 /* ============ 迷你播放器 ============ */
 .mini-player {
     position: fixed;
@@ -651,6 +782,9 @@ body.player-open .snackbar { bottom: 160px; }
  * 用 visibility 而非 display:none,DOM 与占位保留,面包屑事件绑定不受影响。
  * 其占位(约 52px)+ tab-content padding-top(72px)已足够为多选栏(约 64px)让位 */
 #tab-browser.select-mode .browser-toolbar { visibility: hidden; }
+/* 两行多选操作栏更高,内容区额外下移;多选时隐藏任务横幅,退出多选后恢复显示 */
+#tab-browser.select-mode .container { padding-top: 32px; }
+#tab-browser.select-mode .job-banner { display: none !important; }
 
 /* ============ Responsive ============ */
 @media (max-width: 600px) {
@@ -658,8 +792,17 @@ body.player-open .snackbar { bottom: 160px; }
 
     .card-header, .card-body { padding-left: 16px; padding-right: 16px; }
 
-    .fab-container { padding: 12px 16px; }
-    .fab-container > div { flex-wrap: wrap; justify-content: center; }
+    .fab-container { padding: 8px 12px 10px; }
+    .fab-row { flex-wrap: nowrap; }
+    .fab-actions { gap: 6px; }
+    .fab-actions .btn-filled,
+    .fab-actions .btn-outlined {
+        padding: 8px 6px;
+        font-size: 13px;
+        gap: 4px;
+        white-space: nowrap;
+    }
+    .fab-actions .material-symbols-outlined { font-size: 16px !important; }
 
     .dialog { width: 95%; padding: 20px; }
 }
@@ -751,7 +894,7 @@ html.embed .browser-toolbar {
     top: 48px !important;
 }
 html.embed #tab-browser.select-mode .container {
-    padding-top: 64px; /* embed 下多选操作栏(约 64px)遮挡顶部,列表下移让位 */
+    padding-top: 108px; /* embed 下两行多选操作栏(约 104px)遮挡顶部,列表下移让位 */
 }
 html.embed .snackbar {
     left: 50% !important; /* 覆盖宿主 embed 规则与宽屏偏移,回到居中 */

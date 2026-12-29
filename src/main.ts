@@ -3,6 +3,7 @@
 
 import type { HTTPRequest, HTTPResponse } from '@songloft/plugin-sdk'
 import router from './router'
+import { restoreJobs } from './services/jobs'
 
 // 向 miot 注册为「外部搜索源候选」（可选增强）。
 // 延迟 + 重试调用，避免与 miot 同时启动时对方尚未就绪的竞态；
@@ -31,6 +32,8 @@ function registerSearchProviderToMiot(): void {
 
 async function onInit(): Promise<void> {
   songloft.log.info('[OpenList Plugin] Mounted')
+  // 上次未结束的文件夹任务因插件重启已中断,恢复成失败态供前端轮询时提示
+  await restoreJobs()
   registerSearchProviderToMiot()
 }
 

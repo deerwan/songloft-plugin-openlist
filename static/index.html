@@ -113,6 +113,13 @@
     <!-- 文件浏览(默认首屏) -->
     <div class="tab-content active" id="tab-browser">
         <div class="container">
+            <!-- 后台任务横幅:进度对话框点「后台运行」后显示,任务不中断 -->
+            <div id="jobBanner" class="job-banner" style="display:none">
+                <div class="spinner job-banner-spinner"></div>
+                <div class="job-banner-text" id="jobBannerText">任务进行中…</div>
+                <button class="btn-text" id="jobBannerOpenBtn">查看</button>
+            </div>
+
             <!-- 路径工具栏:独立吸顶条,与文件列表卡片分离(服务器在「服务器管理」页选择) -->
             <div class="browser-toolbar">
                 <button class="btn-icon" id="browserUpBtn" title="返回上一级">
@@ -174,19 +181,24 @@
         </button>
     </nav>
 
-    <!-- FAB (多选操作栏) -->
+    <!-- FAB (多选操作栏:文件与文件夹均可选中) -->
     <div id="fabContainer" class="fab-container">
-        <div style="display:flex;align-items:center;gap:12px;width:100%;">
-            <span id="fabSelectionCount" style="font-weight:500;font-size:14px;flex:1;">已选 0 项</span>
+        <div class="fab-row">
+            <span id="fabSelectionCount" class="fab-selection-count">已选 0 项</span>
             <button class="btn-text" id="fabSelectAllBtn" style="color:var(--md-on-surface)">
                 <span class="material-symbols-outlined" style="font-size:18px;">select_all</span> 全选本页
             </button>
             <button class="btn-text" id="fabCancelBtn" style="color:var(--md-on-surface)">取消</button>
+        </div>
+        <div class="fab-actions">
             <button class="btn-filled" id="fabImportBtn">
                 <span class="material-symbols-outlined" style="font-size:18px;">cloud_download</span> 直接入库
             </button>
             <button class="btn-filled" id="fabPlaylistBtn" style="background:var(--md-secondary);color:var(--md-on-secondary)">
                 <span class="material-symbols-outlined" style="font-size:18px;">playlist_add</span> 建歌单
+            </button>
+            <button class="btn-outlined" id="fabCopyBtn">
+                <span class="material-symbols-outlined" style="font-size:18px;">download_for_offline</span> 复制到本地
             </button>
         </div>
     </div>
@@ -194,13 +206,44 @@
     <!-- Snackbar -->
     <div id="snackbar" class="snackbar"></div>
 
-    <!-- Progress Dialog -->
-    <div id="progressDialog" class="dialog-overlay" role="dialog" aria-modal="true">
-        <div class="dialog" style="max-width: 320px;text-align:center;">
-            <div class="dialog-title" id="progressTitle">正在处理</div>
-            <div class="dialog-content" style="padding:24px 0;">
-                <div class="spinner"></div>
-                <div id="progressText" style="margin-top:16px;color:var(--md-on-surface-variant);font-size:14px;">请稍候...</div>
+
+    <!-- Copy to Local Dialog -->
+    <div id="copyDialog" class="dialog-overlay" role="dialog" aria-modal="true">
+        <div class="dialog" style="max-width: 380px;">
+            <div class="dialog-title">复制到本地音乐文件夹</div>
+            <div class="dialog-content">
+                <div id="copySummary" class="dialog-hint"></div>
+                <div class="form-group" style="margin-top:12px">
+                    <label class="form-label" for="copyTargetFolder">本地目标文件夹名(位于本地音乐目录下)</label>
+                    <input type="text" class="text-field" id="copyTargetFolder" placeholder="例如:周杰伦" aria-label="本地目标文件夹名">
+                </div>
+                <div class="dialog-hint" style="margin-top:10px">
+                    将递归下载所选内容里的全部音频到本地音乐目录，保留子文件夹结构；下载完成后歌曲转为本地歌曲。
+                </div>
+            </div>
+            <div class="dialog-actions">
+                <button class="btn-text" id="cancelCopyBtn">取消</button>
+                <button class="btn-filled" id="confirmCopyBtn">开始复制</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Job Progress Dialog(整文件夹入库 / 建歌单 / 复制到本地) -->
+    <div id="jobDialog" class="dialog-overlay" role="dialog" aria-modal="true">
+        <div class="dialog" style="max-width: 400px;">
+            <div class="dialog-title" id="jobTitle">正在处理…</div>
+            <div class="dialog-content">
+                <div class="progress-track" id="jobProgressTrack">
+                    <div class="progress-fill" id="jobProgressFill"></div>
+                </div>
+                <div id="jobStatusText" class="job-status-text">准备中…</div>
+                <div id="jobCurrentText" class="job-current-text"></div>
+                <div id="jobErrorList" class="job-error-list"></div>
+            </div>
+            <div class="dialog-actions">
+                <button class="btn-text" id="jobMinimizeBtn">后台运行</button>
+                <button class="btn-text" id="jobCancelBtn" style="color:var(--md-error)">取消任务</button>
+                <button class="btn-filled" id="jobCloseBtn" style="display:none">关闭</button>
             </div>
         </div>
     </div>

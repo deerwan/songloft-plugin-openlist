@@ -2,7 +2,7 @@
 // 职责:目录列表渲染与导航状态更新;事件绑定在 app.js
 
 import { fetchDirectoryItems } from './api.js';
-import { AppState, exitSelectMode, clearSelection, getSelectedItems, formatSize, rememberBrowse, writePref } from './state.js';
+import { AppState, exitSelectMode, clearSelection, getSelectionCounts, formatSize, rememberBrowse, writePref } from './state.js';
 import { showSnackbar, escapeHtml } from './ui.js';
 
 /**
@@ -56,8 +56,8 @@ export function updateBrowserChrome() {
     document.getElementById('browserUpBtn').disabled =
         !AppState.currentServer || AppState.currentPath === '/';
     const toggleBtn = document.getElementById('toggleSelectModeBtn');
-    const hasFiles = AppState.items.some(i => i.type === 'file');
-    toggleBtn.style.display = hasFiles ? '' : 'none';
+    // 多选同样适用于文件夹(整文件夹入库/复制到本地),只要有条目就允许进入多选
+    toggleBtn.style.display = AppState.items.length ? '' : 'none';
 }
 
 /**
@@ -119,7 +119,7 @@ export function renderBrowserList() {
         const selected = AppState.selectedIds.has(item.id);
         const icon = isDir ? 'folder' : 'audio_file';
         const subtitle = isDir ? '文件夹' : formatSize(item.size);
-        const checkbox = (AppState.selectMode && !isDir)
+        const checkbox = AppState.selectMode
             ? `<label class="md-checkbox ${isGrid ? 'grid-checkbox' : ''}"><input type="checkbox" data-item-id="${escapeHtml(item.id)}" ${selected ? 'checked' : ''}></label>`
             : '';
 
@@ -135,9 +135,12 @@ export function renderBrowserList() {
         </div>`;
         }
 
-        const trailing = isDir
-            ? '<span class="material-symbols-outlined" style="color:var(--md-on-surface-variant);font-size:20px">chevron_right</span>'
-            : checkbox;
+        // 多选模式下文件夹也显示复选框(选中=整文件夹参与入库/复制);非多选时文件夹保留进入箭头
+        const trailing = AppState.selectMode
+            ? checkbox
+            : (isDir
+                ? '<span class="material-symbols-outlined" style="color:var(--md-on-surface-variant);font-size:20px">chevron_right</span>'
+                : '');
 
         return `
         <div class="list-item clickable ${selected ? 'selected' : ''}" data-item-id="${escapeHtml(item.id)}" data-item-type="${item.type}">
@@ -158,15 +161,25 @@ export function renderBrowserList() {
  */
 export function updateSelectionBar() {
     const fab = document.getElementById('fabContainer');
-    const count = getSelectedItems().length;
+    const { total, files, dirs } = getSelectionCounts();
     // 多选模式下始终展示操作栏(即使未选中,方便使用「全选本页」)
     if (AppState.selectMode) {
         fab.classList.add('show');
-        document.getElementById('fabSelectionCount').textContent = `已选 ${count} 项`;
+        const detail = dirs > 0 ? `（${dirs} 个文件夹${files > 0 ? ` + ${files} 首` : ''}）` : '';
+        document.getElementById('fabSelectionCount').textContent = `已选 ${total} 项${detail}`;
         updateSelectAllButton();
+        updateActionButtons(total);
     } else {
         fab.classList.remove('show');
     }
+}
+
+/** 没有选中任何条目时禁用入库/歌单/复制按钮 */
+function updateActionButtons(count) {
+    ['fabImportBtn', 'fabPlaylistBtn', 'fabCopyBtn'].forEach(id => {
+        const btn = document.getElementById(id);
+        if (btn) btn.disabled = count === 0;
+    });
 }
 
 /**
@@ -175,24 +188,24 @@ export function updateSelectionBar() {
 export function updateSelectAllButton() {
     const btn = document.getElementById('fabSelectAllBtn');
     if (!btn) return;
-    const files = AppState.items.filter(i => i.type === 'file');
-    const allSelected = files.length > 0 && files.every(f => AppState.selectedIds.has(f.id));
+    const items = AppState.items;
+    const allSelected = items.length > 0 && items.every(i => AppState.selectedIds.has(i.id));
     btn.innerHTML = allSelected
         ? '<span class="material-symbols-outlined" style="font-size:18px;">deselect</span> 取消全选'
         : '<span class="material-symbols-outlined" style="font-size:18px;">select_all</span> 全选本页';
 }
 
 /**
- * 全选/取消全选本页音频文件(自动过滤目录)
+ * 全选/取消全选本页(含音频文件与文件夹)
  */
 export function toggleSelectAll() {
-    const files = AppState.items.filter(i => i.type === 'file');
-    if (!files.length) return;
-    const allSelected = files.every(f => AppState.selectedIds.has(f.id));
+    const items = AppState.items;
+    if (!items.length) return;
+    const allSelected = items.every(i => AppState.selectedIds.has(i.id));
     if (allSelected) {
-        files.forEach(f => AppState.selectedIds.delete(f.id));
+        items.forEach(i => AppState.selectedIds.delete(i.id));
     } else {
-        files.forEach(f => AppState.selectedIds.add(f.id));
+        items.forEach(i => AppState.selectedIds.add(i.id));
     }
     renderBrowserList();
     updateSelectionBar();

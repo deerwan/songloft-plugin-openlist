@@ -3,11 +3,11 @@
 
 import {
     addServerConfig, deleteServerConfig, testServerConnection,
-    submitRemoteSongs, fetchPlaylists, createPlaylist, addSongsToPlaylist,
-    saveSettings,
+    fetchPlaylists, saveSettings,
 } from './modules/api.js';
-import { AppState, toggleItemSelection, getSelectedItems, parentPath, getRememberedBrowse, clearRememberedBrowse } from './modules/state.js';
-import { showSnackbar, showProgress, hideProgress, escapeHtml } from './modules/ui.js';
+import { AppState, toggleItemSelection, getSelectedItems, getSelectionCounts, parentPath, getRememberedBrowse, clearRememberedBrowse } from './modules/state.js';
+import { showSnackbar, escapeHtml } from './modules/ui.js';
+import { startJob, resumeJob, bindJobEvents } from './modules/job-view.js';
 import { loadServerConfigs, readServerForm, clearServerForm, loadSettings } from './modules/config-view.js';
 import {
     loadDirectory, renderBrowserList, updateBrowserChrome, updateSelectionBar, setSelectMode,
@@ -126,41 +126,58 @@ async function handleSavePublicHost() {
 
 // ---------- 浏览动作 ----------
 function handleItemClick(itemId, itemType) {
-    if (itemType === 'directory') {
-        loadDirectory(AppState.currentServer, itemId);
-        return;
-    }
-    // 文件:多选模式下切换选中;否则直接播放(队列=当前目录全部音频)
+    // 多选模式下文件与文件夹都只是切换选中(文件夹=整夹参与入库/复制)
     if (AppState.selectMode) {
         toggleItemSelection(itemId);
         renderBrowserList();
         updateSelectionBar();
-    } else {
-        const files = AppState.items.filter(i => i.type === 'file');
-        playFromList(files, itemId, AppState.currentServer);
+        return;
     }
+    if (itemType === 'directory') {
+        loadDirectory(AppState.currentServer, itemId);
+        return;
+    }
+    // 文件:直接播放(队列=当前目录全部音频)
+    const files = AppState.items.filter(i => i.type === 'file');
+    playFromList(files, itemId, AppState.currentServer);
 }
 
-// ---------- 导入流程 ----------
+// ---------- 任务流程(整文件夹入库 / 建歌单 / 复制到本地) ----------
+/** 把浏览器条目转成任务入参(目录由后端递归展开) */
+function toJobItems(items) {
+    return items.map(i => ({
+        path: i.id,
+        name: i.name,
+        type: i.type,
+        size: i.size || 0,
+    }));
+}
+
+function describeSelection(counts) {
+    const parts = [];
+    if (counts.dirs) parts.push(`${counts.dirs} 个文件夹`);
+    if (counts.files) parts.push(`${counts.files} 首音频`);
+    return parts.join('、');
+}
+
+function startJobError(prefix, e) {
+    showSnackbar(prefix + (e && e.message ? e.message : e), 'error');
+}
+
 async function handleDirectImport() {
     const items = getSelectedItems();
-    if (!items.length) return showSnackbar('请先选择音频文件', 'warning');
-
-    showProgress('正在入库', `共 ${items.length} 首歌曲...`);
+    if (!items.length) return showSnackbar('请先选择音频文件或文件夹', 'warning');
     try {
-        const songs = await submitRemoteSongs(items, AppState.currentServer);
-        hideProgress();
-        showSnackbar(`成功入库 ${songs.length} 首歌曲`, 'success');
+        await startJob({ type: 'import', configName: AppState.currentServer, items: toJobItems(items) });
         setSelectMode(false);
     } catch (e) {
-        hideProgress();
-        showSnackbar('入库失败:' + e.message, 'error');
+        startJobError('入库失败:', e);
     }
 }
 
 async function openPlaylistDialog() {
     const items = getSelectedItems();
-    if (!items.length) return showSnackbar('请先选择音频文件', 'warning');
+    if (!items.length) return showSnackbar('请先选择音频文件或文件夹', 'warning');
 
     const select = document.getElementById('playlistTarget');
     select.disabled = true;
@@ -180,28 +197,73 @@ async function openPlaylistDialog() {
 
 async function handleConfirmPlaylist() {
     const items = getSelectedItems();
+    if (!items.length) {
+        document.getElementById('playlistDialog').classList.remove('show');
+        return showSnackbar('请先选择音频文件或文件夹', 'warning');
+    }
     const target = document.getElementById('playlistTarget');
     const isNew = target.value === '__new__';
     const name = document.getElementById('playlistName').value.trim();
-
     if (isNew && !name) return showSnackbar('请输入歌单名称', 'warning');
 
     document.getElementById('playlistDialog').classList.remove('show');
-    showProgress('正在导入', `共 ${items.length} 首歌曲...`);
+    const payload = { type: 'playlist', configName: AppState.currentServer, items: toJobItems(items) };
+    if (isNew) {
+        payload.playlistName = name;
+    } else {
+        payload.playlistId = Number(target.value);
+        payload.playlistName = (target.options[target.selectedIndex] || {}).textContent || '';
+    }
     try {
-        const songs = await submitRemoteSongs(items, AppState.currentServer);
-        const songIds = songs.map(s => s.id);
-        let playlistId = target.value;
-        if (isNew) {
-            playlistId = await createPlaylist(name);
-        }
-        await addSongsToPlaylist(playlistId, songIds);
-        hideProgress();
-        showSnackbar(`已导入 ${songIds.length} 首歌曲到歌单`, 'success');
+        await startJob(payload);
         setSelectMode(false);
     } catch (e) {
-        hideProgress();
-        showSnackbar('导入失败:' + e.message, 'error');
+        startJobError('导入失败:', e);
+    }
+}
+
+/** 复制到本地时目标文件夹的默认名 */
+function defaultTargetFolder(items) {
+    const dirs = items.filter(i => i.type === 'directory');
+    if (items.length === 1 && dirs.length === 1) return dirs[0].name;
+    const segs = (AppState.currentPath || '/').split('/').filter(Boolean);
+    if (segs.length) return segs[segs.length - 1];
+    return 'OpenList_' + (AppState.currentServer || 'music');
+}
+
+function openCopyDialog() {
+    const items = getSelectedItems();
+    if (!items.length) return showSnackbar('请先选择音频文件或文件夹', 'warning');
+    const counts = getSelectionCounts();
+    document.getElementById('copySummary').textContent =
+        `已选择 ${describeSelection(counts)}，将递归扫描其中的全部音频文件。`;
+    const input = document.getElementById('copyTargetFolder');
+    input.value = defaultTargetFolder(items);
+    document.getElementById('copyDialog').classList.add('show');
+    input.focus();
+    input.select();
+}
+
+async function handleConfirmCopy() {
+    const items = getSelectedItems();
+    if (!items.length) {
+        document.getElementById('copyDialog').classList.remove('show');
+        return showSnackbar('请先选择音频文件或文件夹', 'warning');
+    }
+    const targetFolder = document.getElementById('copyTargetFolder').value.trim();
+    if (!targetFolder) return showSnackbar('请填写目标文件夹名', 'warning');
+
+    document.getElementById('copyDialog').classList.remove('show');
+    try {
+        await startJob({
+            type: 'copy',
+            configName: AppState.currentServer,
+            items: toJobItems(items),
+            targetFolder,
+        });
+        setSelectMode(false);
+    } catch (e) {
+        startJobError('复制失败:', e);
     }
 }
 
@@ -209,6 +271,8 @@ async function handleConfirmPlaylist() {
 function bindEvents() {
     // 迷你播放器控件
     initPlayer();
+    // 后台任务对话框/横幅
+    bindJobEvents();
 
     // Tab Bar
     document.querySelectorAll('.tab-item').forEach(btn => {
@@ -303,6 +367,16 @@ function bindEvents() {
     document.getElementById('fabSelectAllBtn').addEventListener('click', toggleSelectAll);
     document.getElementById('fabImportBtn').addEventListener('click', handleDirectImport);
     document.getElementById('fabPlaylistBtn').addEventListener('click', openPlaylistDialog);
+    document.getElementById('fabCopyBtn').addEventListener('click', openCopyDialog);
+
+    // 复制到本地对话框
+    document.getElementById('cancelCopyBtn').addEventListener('click', () => {
+        document.getElementById('copyDialog').classList.remove('show');
+    });
+    document.getElementById('confirmCopyBtn').addEventListener('click', handleConfirmCopy);
+    document.getElementById('copyTargetFolder').addEventListener('keydown', e => {
+        if (e.key === 'Enter') handleConfirmCopy();
+    });
 
     // 歌单对话框
     document.getElementById('cancelPlaylistBtn').addEventListener('click', () => {
@@ -326,6 +400,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!AppState.currentServer && AppState.servers.length === 1) {
         loadDirectory(AppState.servers[0].name, '/');
     }
+    // 接上上次未结束的后台任务(刷新页面/切走再回来)
+    await resumeJob();
 });
 
 /**
