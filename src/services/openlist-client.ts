@@ -259,28 +259,35 @@ export async function walkSearchFiles(
   keyword: string,
   maxVisited = 30000,
   maxMatches = 50,
+  deadlineMs = 5000,
 ): Promise<OpenListFileItem[]> {
   const kw = keyword.toLowerCase()
   const matches: OpenListFileItem[] = []
   const queue: string[] = ['/']
+  const startedAt = Date.now()
   let visited = 0
-  while (queue.length > 0 && visited < maxVisited && matches.length < maxMatches) {
-    const dir = queue.shift() as string
-    let items: OpenListFileItem[]
-    try {
-      items = await listFiles(config, dir)
-    } catch (e) {
-      songloft.log.warn(`[OpenList] walk search list failed at ${dir} on ${config.name}: ${String((e as Error)?.message || e)}`)
-      continue
-    }
-    visited += items.length
-    for (const item of items) {
-      if (item.isDir) {
-        queue.push(item.path)
-      } else if (item.name.toLowerCase().includes(kw)) {
-        matches.push(item)
-        if (matches.length >= maxMatches) break
+  // 4 路并发列目录 + 时间预算:目录树很大(数千目录)时也保证在宿主 30s 调用超时内返回
+  while (queue.length > 0 && visited < maxVisited && matches.length < maxMatches && Date.now() - startedAt < deadlineMs) {
+    const batch = queue.splice(0, 4)
+    const lists = await Promise.all(batch.map(async dir => {
+      try {
+        return await listFiles(config, dir)
+      } catch (e) {
+        songloft.log.warn(`[OpenList] walk search list failed at ${dir} on ${config.name}: ${String((e as Error)?.message || e)}`)
+        return [] as OpenListFileItem[]
       }
+    }))
+    for (const items of lists) {
+      visited += items.length
+      for (const item of items) {
+        if (item.isDir) {
+          queue.push(item.path)
+        } else if (item.name.toLowerCase().includes(kw)) {
+          matches.push(item)
+          if (matches.length >= maxMatches) break
+        }
+      }
+      if (matches.length >= maxMatches) break
     }
   }
   return matches

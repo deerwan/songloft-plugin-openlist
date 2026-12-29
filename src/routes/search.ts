@@ -15,6 +15,46 @@ import { parseBody } from './configs'
 import { parseFilename } from '../services/jobs'
 
 const MAX_RESULTS_PER_SERVER = 50
+const LIBRARY_CACHE_TTL_MS = 30 * 1000
+const LIBRARY_MAX_FETCH = 5000
+
+interface LibrarySearchItem {
+  title: string
+  artist: string
+  configName: string
+  path: string
+}
+
+let libraryCache: { items: LibrarySearchItem[]; ts: number } | null = null
+
+/** 读取已入库的 OpenList 远程歌曲(30s 缓存),用于全局搜索快速命中已拉取的曲库 */
+async function getLibraryItems(): Promise<LibrarySearchItem[]> {
+  if (libraryCache && Date.now() - libraryCache.ts < LIBRARY_CACHE_TTL_MS) return libraryCache.items
+  const out: LibrarySearchItem[] = []
+  try {
+    const listFn = songloft.songs?.list
+    if (typeof listFn !== 'function') return out
+    let offset = 0
+    const pageSize = 500
+    while (offset < LIBRARY_MAX_FETCH) {
+      const page = await listFn({ limit: pageSize, offset })
+      const arr = Array.isArray(page) ? page : []
+      for (const s of arr) {
+        if (!s || s.type !== 'remote' || s.plugin_entry_path !== 'openlist' || !s.source_data) continue
+        try {
+          const data = typeof s.source_data === 'string' ? JSON.parse(s.source_data) : s.source_data
+          if (data && typeof data.configName === 'string' && typeof data.path === 'string') {
+            out.push({ title: s.title || '', artist: s.artist || '', configName: data.configName, path: data.path })
+          }
+        } catch { /* 跳过损坏的 source_data */ }
+      }
+      if (arr.length < pageSize) break
+      offset += arr.length
+    }
+  } catch { /* 读取曲库失败时退回 OpenList 搜索 */ }
+  libraryCache = { items: out, ts: Date.now() }
+  return out
+}
 
 function dirNameOf(path: string): string {
   const parent = (path || '').substring(0, path.lastIndexOf('/'))
@@ -56,13 +96,35 @@ export function mountSearchRoutes(router: Router): void {
       if (configs.length === 0) return []
 
       const perServer = Math.min(pageSize || MAX_RESULTS_PER_SERVER, MAX_RESULTS_PER_SERVER)
+      const kw = String(keyword || '').trim().toLowerCase()
+      const results: SearchResultItem[] = []
+      const seen = new Set<string>()
 
-      // 各服务器并行搜索,单台失败不影响整体(内部含遍历兜底)
+      // 1. 已拉取入库的 OpenList 远程歌曲:内存过滤,毫秒级返回
+      if (kw) {
+        for (const it of await getLibraryItems()) {
+          if (!configs.some(c => c.name === it.configName)) continue
+          if (!(it.title.toLowerCase().includes(kw) || it.artist.toLowerCase().includes(kw))) continue
+          const key = `${it.configName}|${it.path}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          results.push({
+            title: it.title,
+            artist: it.artist || it.configName,
+            duration: 0,
+            source_data: { configName: it.configName, path: it.path },
+          })
+          if (results.length >= perServer) break
+        }
+      }
+      // 已入库曲库命中即可直接返回(毫秒级);仅当曲库无结果时才去 OpenList 搜索未入库文件
+      if (results.length > 0) return results
+
+      // 2. 再查 OpenList 服务端索引/有界遍历(未入库文件)
       const settled = await Promise.allSettled(
         configs.map(config => searchAudioFiles(config, keyword, page || 1, perServer).then(items => ({ config, items })))
       )
 
-      const results: SearchResultItem[] = []
       for (let i = 0; i < settled.length; i++) {
         const r = settled[i]
         if (r.status === 'rejected') {
@@ -72,6 +134,9 @@ export function mountSearchRoutes(router: Router): void {
         const { config, items } = r.value
         for (const item of items) {
           if (item.isDir || !isAudioFile(item.name)) continue
+          const key = `${config.name}|${item.path}`
+          if (seen.has(key)) continue
+          seen.add(key)
           const meta = parseFilename(stripExtension(item.name), dirNameOf(item.path))
           results.push({
             title: meta.title,
@@ -79,6 +144,7 @@ export function mountSearchRoutes(router: Router): void {
             duration: 0,
             source_data: { configName: config.name, path: item.path },
           })
+          if (results.length >= perServer) return results
         }
       }
       return results
@@ -105,27 +171,58 @@ export function mountSearchRoutes(router: Router): void {
     }
     if (configs.length === 0) return notFound
 
-    // 跨所有 OpenList 服务器并行搜索(优先服务端索引,兜底目录遍历)
+    // 跨所有 OpenList 服务器并行搜索(优先已入库曲库 + 服务端索引,兜底有界目录遍历)
     interface Candidate { score: number; title: string; artist: string; configName: string; path: string }
     const allCandidates: Candidate[] = []
     const lowCandidates: Candidate[] = []
-    const searchResults = await Promise.allSettled(
-      configs.map(async (config) => {
-        try {
-          const items = await searchAudioFiles(config, keyword, 1, 20)
-          return { configName: config.name, items }
-        } catch (e) {
-          songloft.log.warn(`[OpenList] topone search failed on ${config.name}: ${String((e as Error)?.message || e)}`)
-          return null
-        }
-      }),
-    )
-
     const hintTitle = (hint?.title || '').toLowerCase()
     const hintArtist = (hint?.artist || '').toLowerCase()
+    const kwLower = keyword.toLowerCase()
+
+    // 1. 已拉取入库的 OpenList 曲库:毫秒级命中,避免大目录树遍历超时
+    for (const it of await getLibraryItems()) {
+      if (!configs.some(c => c.name === it.configName)) continue
+      const title = it.title.toLowerCase()
+      const artist = it.artist.toLowerCase()
+      if (!(title.includes(kwLower) || artist.includes(kwLower))) continue
+      let score = 0
+      if (hint) {
+        if (hintTitle) {
+          if (title === hintTitle) score += 0.5
+          else if (title.includes(hintTitle) || hintTitle.includes(title)) score += 0.3
+        }
+        if (hintArtist) {
+          if (artist === hintArtist) score += 0.3
+          else if (artist && (artist.includes(hintArtist) || hintArtist.includes(artist))) score += 0.15
+        }
+      } else {
+        score = 1
+      }
+      const c: Candidate = { score, title: it.title, artist: it.artist, configName: it.configName, path: it.path }
+      if (score < 0.4) lowCandidates.push(c)
+      else allCandidates.push(c)
+    }
+
+    // 曲库没有强匹配时才去 OpenList 搜索(索引搜索快;遍历兜底有 5s 时间预算)
+    const searchResults: { configName: string; items: OpenListFileItem[] }[] = []
+    if (allCandidates.length === 0) {
+      const settled = await Promise.allSettled(
+        configs.map(async (config) => {
+          try {
+            const items = await searchAudioFiles(config, keyword, 1, 20)
+            return { configName: config.name, items }
+          } catch (e) {
+            songloft.log.warn(`[OpenList] topone search failed on ${config.name}: ${String((e as Error)?.message || e)}`)
+            return null
+          }
+        }),
+      )
+      for (const r of settled) {
+        if (r.status === 'fulfilled' && r.value) searchResults.push(r.value)
+      }
+    }
     for (const result of searchResults) {
-      if (result.status !== 'fulfilled' || !result.value) continue
-      const { configName, items } = result.value
+      const { configName, items } = result
       for (const item of items) {
         if (item.isDir || !isAudioFile(item.name)) continue
         const meta = parseFilename(stripExtension(item.name), dirNameOf(item.path))
