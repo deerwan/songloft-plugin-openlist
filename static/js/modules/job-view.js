@@ -114,6 +114,7 @@ function describeFinished(job) {
         if (job.failed) lines.push(`失败 ${job.failed} 首`);
     }
     if (job.warningCount) lines.push(`${job.warningCount} 个目录读取失败或超出扫描上限`);
+    if (job.skippedDirs) lines.push(`已跳过 ${job.skippedDirs} 个附件目录（attachments）`);
     if (job.message) lines.push(job.message);
     return lines.join('\n');
 }

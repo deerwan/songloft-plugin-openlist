@@ -55,6 +55,8 @@ export interface JobView {
   failed: number
   /** 跳过数(复制时已是本地歌曲) */
   skipped: number
+  /** 因默认过滤规则跳过的目录数(attachments 等) */
+  skippedDirs: number
   /** 当前处理中的条目名 */
   current: string
   /** 复制任务的目标文件夹名(本地音乐目录下) */
@@ -119,6 +121,8 @@ interface JobRecord extends JobView {
 const ACTIVE_JOB_KEY = 'openlist_active_job'
 const IMPORT_BATCH_SIZE = 100
 const PLAYLIST_BATCH_SIZE = 100
+/** 下载并发数:网盘下载单文件延迟高,并发下载可显著缩短整体耗时 */
+export const DOWNLOAD_CONCURRENCY = 4
 const STEP_DELAY_MS = 0
 const PERSIST_INTERVAL_MS = 1500
 const MAX_KEPT_JOBS = 10
@@ -193,6 +197,7 @@ function toView(job: JobRecord): JobView {
     done: job.done,
     failed: job.failed,
     skipped: job.skipped,
+    skippedDirs: job.skippedDirs,
     current: job.current,
     targetFolder: job.targetFolder,
     playlistId: job.playlistId,
@@ -263,6 +268,7 @@ async function advanceScan(job: JobRecord): Promise<void> {
   job.scannedDirs = scanner.dirs
   job.scannedEntries = scanner.entries
   job.discovered = scanner.files.length
+  job.skippedDirs = scanner.skippedDirs
   job.current = scanner.current
   job.warningCount = scanner.warningCount
   recordWarnings(job, scanner.warnings)
@@ -275,9 +281,10 @@ async function advanceScan(job: JobRecord): Promise<void> {
   job.current = ''
   job.scanner = null
   if (job.files.length === 0) {
+    const skippedNote = scanner.skippedDirs ? `（已默认跳过 ${scanner.skippedDirs} 个 attachments 附件目录）` : ''
     finishDone(job, scanner.truncated
       ? `已达到扫描上限（${SCAN_MAX_DIRS} 个文件夹 / ${SCAN_MAX_FILES} 个音频），未找到音频文件`
-      : '未找到音频文件（所选文件夹为空或不含支持的音频格式）')
+      : `未找到音频文件（所选文件夹为空或不含支持的音频格式）${skippedNote}`)
     return
   }
   job.phase = 'import'
@@ -371,54 +378,90 @@ async function advancePlaylist(job: JobRecord): Promise<void> {
   if (job.playlistIndex >= songIds.length) finishDone(job)
 }
 
+type DownloadOutcome =
+  | { kind: 'done'; path: string }
+  | { kind: 'skipped'; path: string }
+  | { kind: 'failed'; error: string }
+  | { kind: 'fatal'; error: Error }
+
+/**
+ * 处理单个下载条目(只读状态、不修改计数),便于并发执行后统一结算。
+ * 系统性错误(未配置 music_path / 无权限 / 宿主不支持)标记为 fatal,
+ * 由调用方在首批全部失败时终止任务。
+ */
+async function runDownloadEntry(job: JobRecord, entry: DownloadEntry): Promise<DownloadOutcome> {
+  const file = entry.file
+  try {
+    const current = await songloft.songs.getById(entry.id)
+    if (!current) return { kind: 'failed', error: '歌曲记录不存在' }
+    if (current.type === 'local') {
+      // 之前已经复制过(去重命中本地歌曲),不重复下载
+      return { kind: 'skipped', path: current.file_path || '' }
+    }
+    if (current.type !== 'remote') {
+      return { kind: 'failed', error: `歌曲类型不支持下载: ${current.type}` }
+    }
+    const template = buildCopyPathTemplate(job, file)
+    const res = await songloft.songs.download(entry.id, {
+      target_dir: '',
+      path_template: template,
+      embed_metadata: true,
+    })
+    if (res && res.status && res.status !== 'ok') {
+      return { kind: 'failed', error: res.error || `下载失败(${res.status})` }
+    }
+    return { kind: 'done', path: (res && res.path) || '' }
+  } catch (e) {
+    const msg = errMsg(e)
+    if (/music_path|permission denied|not supported|不支持|not configured/i.test(msg)) {
+      if (/music_path/i.test(msg) && /not configured/i.test(msg)) {
+        return { kind: 'fatal', error: new Error('未配置本地音乐目录（music_path），请先在 Songloft 设置中配置本地音乐目录') }
+      }
+      return { kind: 'fatal', error: e instanceof Error ? e : new Error(msg) }
+    }
+    return { kind: 'failed', error: msg }
+  }
+}
+
 async function advanceDownload(job: JobRecord): Promise<void> {
   if (job.downloadIndex >= job.downloads.length) {
     finishDone(job)
     return
   }
-  const entry = job.downloads[job.downloadIndex]
-  job.downloadIndex++
-  const file = entry.file
-  job.current = file.name
+  const batch = job.downloads.slice(job.downloadIndex, job.downloadIndex + DOWNLOAD_CONCURRENCY)
+  job.downloadIndex += batch.length
+  job.current = batch.length > 1
+    ? `${batch[0].file.name} 等 ${batch.length} 个文件`
+    : batch[0].file.name
 
-  try {
-    const current = await songloft.songs.getById(entry.id)
-    if (!current) {
-      job.failed++
-      recordError(job, file.name, '歌曲记录不存在')
-    } else if (current.type === 'local') {
-      // 之前已经复制过(去重命中本地歌曲),不重复下载
+  const outcomes = await Promise.all(batch.map(entry => runDownloadEntry(job, entry)))
+
+  const fatals: { name: string; error: Error }[] = []
+  for (let i = 0; i < batch.length; i++) {
+    const o = outcomes[i]
+    const name = batch[i].file.name
+    if (o.kind === 'done') {
+      job.done++
+      if (!job.samplePath && o.path) job.samplePath = o.path
+    } else if (o.kind === 'skipped') {
       job.skipped++
-      if (!job.samplePath && current.file_path) job.samplePath = current.file_path
-    } else if (current.type !== 'remote') {
+      if (!job.samplePath && o.path) job.samplePath = o.path
+    } else if (o.kind === 'failed') {
       job.failed++
-      recordError(job, file.name, `歌曲类型不支持下载: ${current.type}`)
+      recordError(job, name, o.error)
     } else {
-      const template = buildCopyPathTemplate(job, file)
-      const res = await songloft.songs.download(entry.id, {
-        target_dir: '',
-        path_template: template,
-        embed_metadata: true,
-      })
-      if (res && res.status && res.status !== 'ok') {
-        job.failed++
-        recordError(job, file.name, res.error || `下载失败(${res.status})`)
-      } else {
-        job.done++
-        if (!job.samplePath && res && res.path) job.samplePath = res.path
-      }
+      fatals.push({ name, error: o.error })
     }
-  } catch (e) {
-    const msg = errMsg(e)
-    // 未配置本地音乐目录 / 无权限 / 宿主不支持等系统性错误:首个文件就失败时终止任务
-    if (job.done === 0 && job.skipped === 0 && job.failed === 0 && /music_path|permission denied|not supported|不支持|not configured/i.test(msg)) {
-      if (/music_path/i.test(msg) && /not configured/i.test(msg)) {
-        throw new Error('未配置本地音乐目录（music_path），请先在 Songloft 设置中配置本地音乐目录')
-      }
-      throw e
+  }
+
+  if (fatals.length > 0) {
+    // 还没有任何成功/跳过记录时,系统性错误直接终止任务并给出明确原因;
+    // 已有成功记录后,把系统性错误当作普通失败计入,继续处理剩余歌曲。
+    if (job.done === 0 && job.skipped === 0 && job.failed === 0) throw fatals[0].error
+    for (const f of fatals) {
+      job.failed++
+      recordError(job, f.name, f.error.message)
     }
-    job.failed++
-    recordError(job, file.name, msg)
   }
 
   if (job.downloadIndex >= job.downloads.length) finishDone(job)
@@ -567,6 +610,7 @@ export async function startJob(input: StartJobInput, config: OpenListConfig): Pr
     done: 0,
     failed: 0,
     skipped: 0,
+    skippedDirs: 0,
     current: '',
     targetFolder,
     playlistId: input.playlistId && input.playlistId > 0 ? input.playlistId : 0,
@@ -652,6 +696,7 @@ export async function restoreJobs(): Promise<void> {
       done: view.done || 0,
       failed: view.failed || 0,
       skipped: view.skipped || 0,
+      skippedDirs: view.skippedDirs || 0,
       current: '',
       targetFolder: view.targetFolder || '',
       playlistId: view.playlistId || 0,
