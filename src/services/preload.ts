@@ -1,16 +1,16 @@
-// 封面与歌曲预加载 — 把接下来 N 首的直链与压缩封面预热到插件内存,
-// 并返回直链/封面地址供前端用 <audio preload> 与 Image 预热浏览器缓存。
-// 缓存有上限与 TTL,不会因长时间运行无限增长;失败项静默跳过,不影响播放。
+// 歌曲播放链路预加载 — 只预热接下来 N 首的 OpenList 播放直链到插件内存,
+// 不预取封面:用户可能很快切下一首,封面(尤其 8MB 原图)抢带宽会严重拖慢切歌与起播。
+// 封面仅在「当前正在播放」的歌曲起播后按需懒处理,详见 static/js/modules/player.js。
 
 import { getConfig, getPreloadCount } from '../config'
 import { buildStreamRequest } from './stream'
 import type { StreamRequest } from './stream'
-import { getCoverImage, coverCacheStats } from './cover-store'
+import { coverCacheStats } from './cover-store'
 import type { OpenListConfig } from '../types'
 
 const URL_CACHE_MAX_ENTRIES = 60
 const URL_TTL_MS = 8 * 60 * 1000
-const PRELOAD_CONCURRENCY = 2
+const PRELOAD_CONCURRENCY = 4
 
 interface CachedUrl {
   request: StreamRequest
@@ -62,25 +62,12 @@ export interface PreloadedTrack {
   path: string
   url: string
   headers: Record<string, string>
-  coverUrl: string
 }
 
 export async function preloadTrack(config: OpenListConfig, path: string): Promise<PreloadedTrack | null> {
   try {
     const request = await getCachedStreamRequest(config, path)
-    let coverUrl = ''
-    try {
-      const cover = await getCoverImage(config, path, request.info)
-      if (cover) {
-        coverUrl = `/api/v1/jsplugin/openlist/api/cover?configName=${encodeURIComponent(config.name)}&path=${encodeURIComponent(path)}`
-      }
-    } catch { /* 无封面不阻断预加载 */ }
-    return {
-      path,
-      url: request.url,
-      headers: request.headers || {},
-      coverUrl,
-    }
+    return { path, url: request.url, headers: request.headers || {} }
   } catch {
     return null
   }
@@ -100,7 +87,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out
 }
 
-/** 预热接下来 count 首;返回可直接供前端预取的直链列表 */
+/** 只预热接下来 count 首的播放直链(快速 API 调用,不触碰封面/音频字节) */
 export async function preloadPaths(
   configName: string,
   paths: string[],

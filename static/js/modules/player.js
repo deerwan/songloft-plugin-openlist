@@ -18,14 +18,13 @@ const MAX_CONSECUTIVE_ERRORS = 3;
 
 const audio = typeof Audio !== 'undefined' ? new Audio() : null;
 
-// 预加载池:用游离 <audio preload="metadata"> 与 Image 预热接下来 N 首的音频首包与封面到浏览器缓存。
+// 预加载池:只预热「播放直链」(后端内存)与下一首的 <audio preload="metadata"> 音频头部。
+// 不预取封面:用户可能立刻切歌,封面(尤其 8MB 原图)抢带宽会拖慢起播与切歌。
 // 数量由后端 /settings 的 preloadCount 控制(默认 5,最大 20),切歌/关闭时释放旧对象。
 let preloadAudios = [];
-let preloadImages = [];
 let preloadToken = 0;
-// 超大 PNG 封面串行压缩队列(浏览器原生 canvas,避免同时拉多张 8MB 原图)
-let compressQueue = [];
-let compressBusy = false;
+let coverToken = 0;
+let coverTimer = null;
 
 function els() {
     return {
@@ -74,8 +73,6 @@ function clearPreloads() {
         try { a.pause(); a.removeAttribute('src'); a.load(); } catch (_) { /* ignore */ }
     }
     preloadAudios = [];
-    preloadImages = [];
-    compressQueue = [];
 }
 
 function blobToBase64(blob) {
@@ -87,12 +84,15 @@ function blobToBase64(blob) {
     });
 }
 
-/** 用浏览器原生图像编解码把超大 PNG 缩放到 400px 转 JPEG,回传插件缓存 */
-async function compressOneCover(item) {
+/** 仅对当前正在播放的歌曲按需压缩超大 PNG 封面;切歌即取消,不与播放抢带宽 */
+async function compressCurrentCover(item, token) {
     const resp = await fetch(item.coverUrl, { headers: getAuthHeaders() });
+    if (token !== coverToken) return;
     if (!resp.ok || resp.headers.get('X-Cover-Needs-Compress') !== '1') return;
     const blob = await resp.blob();
+    if (token !== coverToken) return;
     const bitmap = typeof createImageBitmap === 'function' ? await createImageBitmap(blob) : null;
+    if (token !== coverToken) { if (bitmap && bitmap.close) bitmap.close(); return; }
     let source = bitmap, objectUrl = '';
     if (!source) {
         objectUrl = URL.createObjectURL(blob);
@@ -102,6 +102,11 @@ async function compressOneCover(item) {
             img.onerror = reject;
             img.src = objectUrl;
         });
+    }
+    if (token !== coverToken) {
+        if (bitmap && bitmap.close) bitmap.close();
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        return;
     }
     const w = source.width || source.naturalWidth;
     const h = source.height || source.naturalHeight;
@@ -115,33 +120,27 @@ async function compressOneCover(item) {
     ctx.drawImage(source, 0, 0, tw, th);
     if (bitmap && bitmap.close) bitmap.close();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
+    if (token !== coverToken) return;
     const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.75));
-    if (!jpeg) return;
+    if (!jpeg || token !== coverToken) return;
     const b64 = await blobToBase64(jpeg);
-    if (b64) await uploadCoverCache(item.configName, item.path, 'image/jpeg', b64);
+    if (b64 && token === coverToken) await uploadCoverCache(item.configName, item.path, 'image/jpeg', b64);
 }
 
-async function drainCompressQueue() {
-    if (compressBusy) return;
-    compressBusy = true;
-    try {
-        while (compressQueue.length) {
-            const item = compressQueue.shift();
-            try { await compressOneCover(item); } catch (_) { /* 单张失败不影响后续 */ }
-        }
-    } finally {
-        compressBusy = false;
-    }
+/** 起播并缓冲 1.5s 后再处理当前歌曲的封面;用户快速切歌时直接取消 */
+function scheduleCurrentCover(index) {
+    if (coverTimer) { clearTimeout(coverTimer); coverTimer = null; }
+    const token = ++coverToken;
+    const item = queue[index];
+    if (!item || !queueServer) return;
+    const coverUrl = `/api/v1/jsplugin/openlist/api/cover?configName=${encodeURIComponent(queueServer)}&path=${encodeURIComponent(item.id)}`;
+    coverTimer = setTimeout(() => {
+        coverTimer = null;
+        compressCurrentCover({ configName: queueServer, path: item.id, coverUrl }, token).catch(() => {});
+    }, 1500);
 }
 
-function enqueueCoverCompress(configName, path, coverUrl) {
-    if (!coverUrl || !path || !configName) return;
-    if (compressQueue.some(x => x.path === path)) return;
-    compressQueue.push({ configName, path, coverUrl });
-    drainCompressQueue();
-}
-
-/** 预热接下来最多 20 首(实际数量由后端设置决定)的直链与封面 */
+/** 只预热接下来最多 20 首的播放直链(后端缓存);页面仅对紧接着的 1 首预取音频头部 */
 async function schedulePreload(index) {
     if (!audio || !queue.length || !queueServer) return;
     const paths = [];
@@ -153,21 +152,13 @@ async function schedulePreload(index) {
         const result = await preloadTracks(queueServer, paths);
         if (token !== preloadToken) return; // 已切歌,丢弃过期结果
         clearPreloads();
-        for (const item of (result.preloaded || [])) {
-            if (item.coverUrl) {
-                enqueueCoverCompress(queueServer, item.path, item.coverUrl);
-                if (typeof Image !== 'undefined') {
-                    const img = new Image();
-                    img.src = item.coverUrl;
-                    preloadImages.push(img);
-                }
-            }
-            if (item.url && typeof Audio !== 'undefined') {
-                const a = new Audio();
-                a.preload = 'metadata';
-                a.src = item.url;
-                preloadAudios.push(a);
-            }
+        const first = (result.preloaded || [])[0];
+        // 只预取下一首的元数据,避免多路 Range 请求与当前播放抢带宽
+        if (first && first.url && typeof Audio !== 'undefined') {
+            const a = new Audio();
+            a.preload = 'metadata';
+            a.src = first.url;
+            preloadAudios.push(a);
         }
     } catch (_) { /* 预加载失败不影响播放 */ }
 }
@@ -194,8 +185,9 @@ async function loadAndPlay(index) {
         // 队列位置与时间由 timeupdate 拼进副标题行(时间不再独占控件)
         setSub(index);
         setPlayIcon(true);
-        // 起播后后台预热接下来 N 首,不阻塞当前播放
+        // 起播后先预热播放直链,封面仅在稳定播放后按需处理(切歌即取消)
         schedulePreload(index);
+        scheduleCurrentCover(index);
     } catch (e) {
         if (currentIndex !== index) return;
         consecutiveErrors++;
@@ -256,6 +248,8 @@ export function closePlayer() {
     queue = [];
     currentIndex = -1;
     preloadToken++;
+    coverToken++;
+    if (coverTimer) { clearTimeout(coverTimer); coverTimer = null; }
     clearPreloads();
     showBar(false);
 }

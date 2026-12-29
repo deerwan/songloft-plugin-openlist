@@ -146,7 +146,7 @@
                         <input type="number" class="text-field" id="preloadCountInput" min="0" max="20" value="5" aria-label="预加载歌曲数">
                     </div>
                     <div class="form-label" style="margin-top:8px;margin-bottom:12px;color:var(--md-on-surface-variant);font-size:12px">
-                        播放或切歌时，把接下来 N 首的封面（压缩后）与 OpenList 播放直链预热到插件内存，同时让页面预取音频首包，减少切歌等待。数量越大内存占用越高。
+                        播放或切歌时，只把接下来 N 首的 OpenList 播放直链预热到插件内存，并预取紧接着 1 首的音频头部；不提前拉取封面，避免快速切歌时浪费带宽、拖慢起播。
                     </div>
                     <div class="toolbar" style="padding:0;justify-content:flex-end;gap:12px;display:flex;">
                         <button class="btn-filled" id="savePreloadBtn">
